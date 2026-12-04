@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@source "./";
+
+html,
+body {
+  margin: 0;
+  background: #fff;
+}

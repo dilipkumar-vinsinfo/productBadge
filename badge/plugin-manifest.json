@@ -1,0 +1,22 @@
+{
+  "locale": [
+    "en"
+  ],
+  "service": "COMMERCE",
+  "whiteListedDomains": [
+    "https://www.zohoapis.in",
+    "https://accounts.zoho.in"
+  ],
+  "modules": {
+    "widgets": [
+      {
+        "location": "application.allpages.sidebar",
+        "name": "Product Badge",
+        "url": "/app/widget.html",
+        "logo": "/app/img/logo.png"
+      }
+    ]
+  },
+  "config": [],
+  "usedConnections": []
+}
