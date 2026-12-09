@@ -14,7 +14,7 @@ import {
   redirectUri,
 } from './auth.js'
 import { defaultStoreUrl, fetchAllProducts, toProduct, toStoreUrl } from './products.js'
-import { EMPTY_STORE, loadStore, saveStore, storageUsage, tidyStore, type SyncTimes } from './storage'
+import { EMPTY_STORE, loadStore, saveStore, tidyStore, type SyncTimes } from './storage'
 import { MOCK_PRODUCTS } from './mock'
 import { BadgeEditor } from './components/BadgeEditor'
 import { PublishDialog } from './components/PublishDialog'
@@ -47,7 +47,7 @@ function reloadOnce(): boolean {
   return true
 }
 
-type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; message: string }
+type SaveState = { kind: 'idle' } | { kind: 'saving'; progress?: string } | { kind: 'saved' } | { kind: 'error'; message: string }
 type Problem = { message: string; step?: string; raw?: unknown }
 
 const SAVE_DELAY_MS = 700
@@ -143,10 +143,10 @@ export default function App() {
     try {
       setStatus('Loading products…')
       const storeUrl = toStoreUrl(o.store_url || o.website) || defaultStoreUrl(o)
-      const [list, saved] = await Promise.all([
-        fetchAllProducts(o, (n: number) => setStatus(`Loading… ${n} products so far`)),
-        loadStore(o),
-      ])
+      const list = await fetchAllProducts(o, (n: number) => setStatus(`Loading… ${n} products so far`))
+      // Badges and settings are read from each product's badge field
+      setStatus('Reading badges…')
+      const saved = await loadStore(o, list, (done: number, total: number) => setStatus(`Reading badges… ${done} of ${total} products`))
       const loaded = list.map((p: any) => toProduct(p, storeUrl, o.organization_id))
       setProducts(loaded)
       // Drops badges of ids that match no card (deleted products, old per-variant badges); saved with the next change
@@ -218,7 +218,7 @@ export default function App() {
     return () => clearTimeout(t)
   }, [toast])
 
-  // ---------- Saving (debounced; every change goes to the custom module record) ----------
+  // ---------- Saving (debounced; each changed product's badge field; settings go on one product) ----------
 
   const flushSave = useCallback(async () => {
     const job = pending.current
@@ -227,7 +227,9 @@ export default function App() {
     sending.current = job
     setSaveState({ kind: 'saving' })
     try {
-      await saveStore(org, job.store, job.times)
+      await saveStore(org, job.store, job.times, (done: number, total: number) =>
+        setSaveState({ kind: 'saving', progress: total > 1 ? `${done}/${total}` : undefined }),
+      )
       if (pending.current === job) pending.current = null
       setSaveState({ kind: 'saved' })
     } catch (err: any) {
@@ -267,14 +269,9 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', leave)
   }, [saveState.kind])
 
-  /** Applies a change: shows it, checks it fits in the badge field, and saves it */
+  /** Applies a change: shows it and saves it */
   function persist(next: BadgeStore, message: string) {
     const nextTimes = { ...times, changedAt: new Date().toISOString() }
-    const usage = storageUsage(next, nextTimes)
-    if (usage.used > usage.limit) {
-      setToast(`Not enough room to save this (${usage.percent}% of the storage). Remove badges from some products first.`)
-      return false
-    }
     setStore(next)
     setTimes(nextTimes)
     setToast(message)
@@ -383,7 +380,6 @@ export default function App() {
     })
   }, [products, badgesById, query, filter])
 
-  const usage = useMemo(() => storageUsage(store, times), [store, times])
   const publishSetup = useMemo(() => ({ customTags: store.customTags, defaultTags: store.defaultTags }), [store.customTags, store.defaultTags])
   const allVisibleSelected = visible.length > 0 && visible.every((p) => selected.has(p.id))
   const badgedCount = products.filter((p) => badgesById[p.id].length > 0).length
@@ -601,8 +597,6 @@ export default function App() {
   }
 
   // view === 'ready'
-  const meterColor = usage.percent >= 90 ? 'bg-rose-500' : usage.percent >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
-
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
       <header className="sticky top-0 z-10 space-y-2 border-b border-slate-200 bg-white px-3 py-3">
@@ -618,7 +612,7 @@ export default function App() {
               className={`text-[11px] ${saveState.kind === 'error' ? 'text-rose-600' : 'text-slate-400'}`}
               title={saveState.kind === 'error' ? saveState.message : undefined}
             >
-              {saveState.kind === 'saving' ? 'Saving…' : saveState.kind === 'saved' ? 'Saved' : saveState.kind === 'error' ? 'Not saved' : ''}
+              {saveState.kind === 'saving' ? `Saving${saveState.progress ? ` ${saveState.progress}` : ''}…` : saveState.kind === 'saved' ? 'Saved' : saveState.kind === 'error' ? 'Not saved' : ''}
             </span>
             <button
               type="button"
@@ -632,16 +626,6 @@ export default function App() {
               <RefreshIcon />
             </button>
           </div>
-        </div>
-
-        {/* Storage meter: the badges live in one custom-module field of 36,000 characters */}
-        <div title={`${usage.used.toLocaleString()} of ${usage.limit.toLocaleString()} characters used in the badge field (custom module)`}>
-          <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
-            <div className={`h-full ${meterColor}`} style={{ width: `${Math.max(usage.percent, usage.used > 0 ? 1 : 0)}%` }} />
-          </div>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Storage {usage.percent}% used · {usage.productsWithBadges} {usage.productsWithBadges === 1 ? 'product' : 'products'} with badges
-          </p>
         </div>
 
         {!inZoho && (

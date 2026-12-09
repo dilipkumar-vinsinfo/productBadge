@@ -43,7 +43,7 @@ export type BadgePosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-r
 /** Background colour per custom badge, keyed by the lowercased label, e.g. { "eco": "#16a34a" } */
 export type CustomColors = Record<string, string>
 
-/** Everything the widget saves (in the badge custom module record, shared by every admin and device) */
+/** Everything the widget saves (in the products' badge field, shared by every admin and device) */
 export interface BadgeStore {
   badges: BadgeMap
   customTags: string[]

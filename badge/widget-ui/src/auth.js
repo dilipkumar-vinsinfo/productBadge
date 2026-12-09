@@ -12,11 +12,9 @@ const CLIENT_ID = import.meta.env.VITE_ZOHO_CLIENT_ID
 const CLIENT_SECRET = import.meta.env.VITE_ZOHO_CLIENT_SECRET
 const REDIRECT_OVERRIDE = import.meta.env.VITE_ZOHO_REDIRECT_URI // optional: a callback page hosted elsewhere
 
-// items: read the product list · custommodules: read and save the badge record (see storage.ts).
-// The Commerce scope name isn't in Zoho's public docs (Books uses ZohoBooks.custommodules.ALL), so it can be
-// overridden with VITE_ZOHO_STORAGE_SCOPE if Zoho answers "Invalid scope" on Connect.
-const STORAGE_SCOPE = import.meta.env.VITE_ZOHO_STORAGE_SCOPE || 'ZohoCommerce.custommodules.ALL'
-export const SCOPE = `ZohoCommerce.items.READ,${STORAGE_SCOPE}`
+// items.READ: the product list · items.UPDATE: each product's badge field, where badges and settings are saved (see storage.ts)
+const REQUIRED_SCOPES = ['ZohoCommerce.items.READ', 'ZohoCommerce.items.UPDATE']
+export const SCOPE = REQUIRED_SCOPES.join(',')
 const REFRESH_MARGIN_MS = 5 * 60 * 1000 // renew 5 minutes before the hour runs out
 const STORAGE_PREFIX = 'product-badge:zoho:'
 
@@ -112,9 +110,10 @@ function forget(org) {
   tokens.delete(org.organization_id)
 }
 
+// Every permission the widget needs must be in the granted scope
 function hasScopes(scope) {
   const granted = String(scope || '').toLowerCase()
-  return granted.includes(STORAGE_SCOPE.toLowerCase())
+  return REQUIRED_SCOPES.every((s) => granted.includes(s.toLowerCase()))
 }
 
 // Connected = a saved approval (in this browser) with every permission the widget needs. Approvals from
@@ -146,6 +145,9 @@ function markRejected(org, token) {
   }
 }
 
+// The shared copy carries no scope list, so it's only trusted when saved after the last scope change
+const SHARED_SCOPE_VERSION = 2
+
 /**
  * True when this browser can work without Connect: it has its own copy, or the store's shared approval
  * (saved by any admin on any device) is taken from Zoho's extension data store now.
@@ -155,12 +157,12 @@ export async function restoreApproval(org) {
   const local = readSaved(org)
   if (isConnected(org)) {
     // Approved in this browser before sharing existed (or sharing failed then): share it now, in the background
-    if (!shared || shared.refreshToken !== local.refreshToken) {
-      writeSharedApproval({ refreshToken: local.refreshToken, accountsUrl: local.accountsUrl })
+    if (!shared || shared.refreshToken !== local.refreshToken || shared.version !== SHARED_SCOPE_VERSION) {
+      writeSharedApproval({ refreshToken: local.refreshToken, accountsUrl: local.accountsUrl, version: SHARED_SCOPE_VERSION })
     }
     return true
   }
-  if (!shared || wasRejected(org, shared.refreshToken)) return false
+  if (!shared || shared.version !== SHARED_SCOPE_VERSION || wasRejected(org, shared.refreshToken)) return false
   const accounts = String(shared.accountsUrl || '')
   return save(org, {
     refreshToken: shared.refreshToken,
@@ -175,7 +177,7 @@ export async function restoreApproval(org) {
 export function connectReason(org) {
   const saved = readSaved(org)
   if (saved && saved.refreshToken && !isConnected(org)) {
-    return 'Product Badge now keeps this store connected on every device and browser. Connect once more to allow that.'
+    return 'Product Badge now saves badges on each product, which needs one more permission. Connect once more and click Accept.'
   }
   return ''
 }
@@ -254,7 +256,7 @@ export async function completeConnect(org, code, accountsServer) {
       expiresAt: Date.now() + (Number(body.expires_in) || 3600) * 1000,
     })
     if (!hasScopes(body.scope || SCOPE)) return false
-    return writeSharedApproval(approval)
+    return writeSharedApproval({ ...approval, version: SHARED_SCOPE_VERSION })
   }
   return false
 }

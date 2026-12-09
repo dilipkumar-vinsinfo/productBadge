@@ -30,10 +30,10 @@ Each store connects once, for every admin, browser and device:
    one-time code back to the widget and closes. If the browser cut the link between the two windows, the
    page shows the code instead; the admin pastes it in the widget ("The Zoho window showed a code…").
 4. The widget exchanges the code for that store's refresh token and saves it in two places:
-   - Zoho's extension data store (`ZFAPPS.store` / `ZFAPPS.retrieve`, shared by everyone in the organization,
-     no token or permission needed), in 20-character pieces (`pb_ap_0…`, count in `pb_ap_n`), since Zoho's docs
-     cap a stored value at 20 characters. Every widget of this extension in that store reads it back, so
-     **other admins, browsers and devices don't connect again**;
+   - Zoho's extension data store (`ZFAPPS.store` / `ZFAPPS.retrieve`, no token or permission needed), in
+     20-character pieces (`pb_ap_0…`, count in `pb_ap_n`, prefixed with the permission version, e.g. `2:`),
+     since Zoho's docs cap a stored value at 20 characters. **Caution:** testing showed this data does not reach
+     an incognito window, so it isn't shared across browsers as hoped; a server-side home for the token is still open;
    - this browser's localStorage, as a quick copy (with the current access token, reused for its hour).
    **Disconnect this store** clears both and revokes the token at Zoho, so every device asks to connect.
    Anyone who can open the widget in that store uses this approval, within its scopes.
@@ -61,17 +61,20 @@ that the code reads one by one (`import.meta.env.VITE_…`) end up in the zip; n
 
 ## Badges: where they are saved, how they reach the store
 
-- **Saved in a custom module record**, so every admin, browser and device sees the same badges.
-  Module `cm__in_1yjf6fp_badge_test_sigma` (Developer Portal → Build → Preferences → Custom Modules), one record
-  per store: the mandatory single-line field `cf__in_1yjf6fp_empty` holds `productBadges` (marks the widget's
-  record) and the multi-line field `cf__in_1yjf6fp_badge_multi_line` holds the badge data. The first save in a
-  store creates the record (POST `{api_root_endpoint}/{module}`); later saves update it (PUT `…/{module_record_id}`).
-  Connect asks for `ZohoCommerce.custommodules.ALL`. Override the names with `VITE_ZOHO_BADGES_MODULE`,
-  `VITE_ZOHO_BADGES_FIELD`, `VITE_ZOHO_BADGES_KEY_FIELD` and `VITE_ZOHO_STORAGE_SCOPE` in `widget-ui/.env`.
-  (Global fields were dropped: Zoho caps their multi-line text at 1,000 characters.)
-- **Limit:** a custom-module multi-line field holds 36,000 characters. The data is stored compactly
-  (badge names once, product ids without their shared prefix), so roughly 1,500–2,500 products
-  with 1–3 badges fit. The header shows the percentage used; a change that wouldn't fit is refused.
+- **Each product's badges are saved on the product**, in the item-level multi-line custom field
+  `cf__in_1yjf6fp_badge` (Developer Portal → Build → Preferences → Items; "Show in Online Store" off), as JSON
+  text such as `["Sale","New"]` (empty = no badges; a comma-separated list typed by hand also works). Zoho keeps
+  item fields per variant, so every variant of the product gets the same value, in one call per product
+  (PUT `{api_root_endpoint}/products/{product_id}` with every variant id and its `custom_fields`). If Zoho refuses that,
+  the widget falls back to one call per variant (PUT `…/variants/{variant_id}`), sent together. Only products whose badges changed are
+  written; the header shows `Saving 3/20…` for larger edits. Connect asks for `ZohoCommerce.items.UPDATE`
+  (stores approved earlier are asked to connect once more). Override the name with `VITE_ZOHO_ITEM_BADGE_FIELD`.
+  On load the badges are read from the product list; if Zoho's list leaves custom fields out, each product is read
+  on its own (slower for large catalogs).
+- **Settings on one product:** custom badges, colours, style and change/publish times are saved in the same field
+  of the "settings product" (the product with the lowest id), as `{"b":[badges],"s":{settings}}`. On load the newest
+  settings found on any product win, so deleting that product doesn't lose them (another product takes over on the
+  next save). No custom module is used.
   Badges of ids that match no product (deleted products) are dropped on load and saved with the next change.
 - **Up to 3 badges per product.** On the storefront (and in the widget) one badge shows, plus a
   `+n` chip that opens the rest. Same layout on phones and desktop; bottom corners open upwards.
@@ -115,7 +118,7 @@ After changing the callback page, zip it again (PowerShell) and upload it in Cat
 | `widget-ui/src/zoho.js` | Promise helpers around `ZFAPPS` (init, `getOrganization`, `zohoRequest`) |
 | `widget-ui/src/auth.js` | Connect (code exchange), saved approval, access-token renewal |
 | `widget-ui/src/shared.js` | The store's approval in Zoho's extension data store, shared by every device |
-| `widget-ui/src/storage.ts` | Badge data: compact encoding, custom-module record read/write, storage meter |
+| `widget-ui/src/storage.ts` | Badges and settings in the products' item custom field (read, write, settings product) |
 | `widget-ui/src/products.js` | Products API, all pages; image helpers |
 | `widget-ui/src/badges.ts` | Preset badges, colours, fonts, bulk edits |
 | `widget-ui/src/storefrontSnippet.ts` | The code pasted into the store's Header Code |

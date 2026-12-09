@@ -6,7 +6,8 @@
 // Neither call needs a token or an API permission.
 //
 // Zoho's docs say a stored value can be at most 20 characters, so the value is saved in 20-character pieces:
-//   pb_ap_n = number of pieces, pb_ap_0 … pb_ap_{n-1} = the pieces of "<accounts domain>|<refresh token>"
+//   pb_ap_n = number of pieces, pb_ap_0 … pb_ap_{n-1} = the pieces of "<version>:<accounts domain>|<refresh token>"
+// (version = which set of permissions the approval has; values saved by older builds have none)
 //
 // Whoever can open this widget in the store can use this approval (within its scopes); only this
 // extension's widgets can read the data.
@@ -44,7 +45,7 @@ function domainOf(accountsUrl) {
   return m ? m[1] : ''
 }
 
-/** The shared approval { refreshToken, accountsUrl }, or null (none saved, or Zoho couldn't answer) */
+/** The shared approval { refreshToken, accountsUrl, version }, or null (none saved, or Zoho couldn't answer) */
 export async function readSharedApproval() {
   try {
     await initZoho()
@@ -52,12 +53,14 @@ export async function readSharedApproval() {
     const count = parseInt(await get(COUNT_KEY), 10)
     if (!count || count < 1 || count > 20) return null
     const pieces = await Promise.all(Array.from({ length: count }, (_, i) => get(PREFIX + i)))
-    const text = pieces.join('')
+    let text = pieces.join('')
+    const v = text.match(/^(\d+):/)
+    if (v) text = text.slice(v[0].length)
     const bar = text.indexOf('|')
     const refreshToken = bar >= 0 ? text.slice(bar + 1) : ''
     if (!/^1000\.[0-9a-f]+\.[0-9a-f]+$/i.test(refreshToken)) return null // incomplete or not ours
     const domain = text.slice(0, bar)
-    return { refreshToken, accountsUrl: domain ? `https://accounts.zoho.${domain}` : '' }
+    return { refreshToken, accountsUrl: domain ? `https://accounts.zoho.${domain}` : '', version: v ? Number(v[1]) : 0 }
   } catch {
     return null
   }
@@ -72,13 +75,13 @@ export async function writeSharedApproval(approval) {
       await put(COUNT_KEY, '0')
       return true
     }
-    const text = `${domainOf(approval.accountsUrl)}|${approval.refreshToken}`
+    const text = `${approval.version ? `${approval.version}:` : ''}${domainOf(approval.accountsUrl)}|${approval.refreshToken}`
     const pieces = text.match(new RegExp(`.{1,${PIECE}}`, 'g')) || []
     // Pieces first, the count last: a device reading in between still sees the previous complete value
     for (let i = 0; i < pieces.length; i++) await put(PREFIX + i, pieces[i])
     await put(COUNT_KEY, String(pieces.length))
     const back = await readSharedApproval()
-    return !!back && back.refreshToken === approval.refreshToken
+    return !!back && back.refreshToken === approval.refreshToken && back.version === (approval.version || 0)
   } catch {
     return false
   }
