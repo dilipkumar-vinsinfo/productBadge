@@ -73,24 +73,79 @@ function readResponse(res) {
   return { status, body: body || {} }
 }
 
+// ---------- Request limit ----------
+// Zoho allows a store only so many API calls a minute; going over blocks the store's calls for a while
+// ("exceeded the maximum number of requests per minute"). Every call goes through one rolling-minute
+// budget, kept well under Zoho's limit, and a call Zoho still turns away waits and is tried again.
+
+const CALLS_PER_MINUTE = 50
+const MINUTE_MS = 60000
+const THROTTLE_PAUSE_MS = 60000 // how long to hold every call after Zoho says "too many"
+const THROTTLE_RETRIES = 2
+
+const sentAt = [] // start times of the calls in the last minute
+let pausedUntil = 0
+let waitListener = null
+
+/** Tells the screen when calls are held back: seconds left, or 0 when they flow again */
+export function onRequestWait(listener) {
+  waitListener = listener
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function takeTurn() {
+  let waited = false
+  for (;;) {
+    const now = Date.now()
+    while (sentAt.length && now - sentAt[0] >= MINUTE_MS) sentAt.shift()
+    const wait = Math.max(pausedUntil - now, sentAt.length >= CALLS_PER_MINUTE ? sentAt[0] + MINUTE_MS - now : 0)
+    if (wait <= 0) {
+      sentAt.push(now)
+      if (waited && waitListener) waitListener(0)
+      return
+    }
+    waited = true
+    if (waitListener) waitListener(Math.ceil(wait / 1000))
+    await sleep(Math.min(wait, 1000))
+  }
+}
+
+function isThrottled(status, body) {
+  const message = String((body && (body.message || body.errorMessage || body.error)) || '')
+  return status === 429 || /maximum number of requests|too many requests|rate limit|blocked for some time/i.test(message)
+}
+
 // Makes an HTTP call through Zoho's servers (not the browser), so CORS doesn't apply.
 // No connection is used: the caller passes its own headers (e.g. Authorization).
 // The target domain must be listed in plugin-manifest.json -> whiteListedDomains.
 export async function zohoRequest(options, step) {
   await initZoho()
-  let res
-  try {
-    res = await withTimeout(
-      window.ZFAPPS.request(options),
-      REQUEST_TIMEOUT_MS,
-      `Zoho did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds.`,
-    )
-  } catch (err) {
-    const text = JSON.stringify(err || '')
-    const message = /whitelist|domain/i.test(text)
-      ? `Zoho blocked the request to ${new URL(options.url).origin}. Add it to whiteListedDomains in plugin-manifest.json.`
-      : (err && err.message) || 'Zoho could not make the request.'
-    throw new ZohoError(step, message, err)
+  for (let attempt = 0; ; attempt++) {
+    await takeTurn()
+    let res
+    try {
+      res = await withTimeout(
+        window.ZFAPPS.request(options),
+        REQUEST_TIMEOUT_MS,
+        `Zoho did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds.`,
+      )
+    } catch (err) {
+      const text = JSON.stringify(err || '')
+      const message = /whitelist|domain/i.test(text)
+        ? `Zoho blocked the request to ${new URL(options.url).origin}. Add it to whiteListedDomains in plugin-manifest.json.`
+        : (err && err.message) || 'Zoho could not make the request.'
+      throw new ZohoError(step, message, err)
+    }
+    const answer = { ...readResponse(res), raw: res }
+    if (!isThrottled(answer.status, answer.body)) return answer
+    if (attempt >= THROTTLE_RETRIES) {
+      throw new ZohoError(
+        step,
+        'Zoho is holding back calls from this store for a short while (too many in a minute). Wait a minute or two, then click Retry.',
+        res,
+      )
+    }
+    pausedUntil = Math.max(pausedUntil, Date.now() + THROTTLE_PAUSE_MS)
   }
-  return { ...readResponse(res), raw: res }
 }

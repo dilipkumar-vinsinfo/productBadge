@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { applyBadges, isPredefined } from './badges'
 import type { BadgeMap, BadgeStore, BadgeStyle, BulkMode, CustomColors, Product } from './types'
-import { getOrganization } from './zoho.js'
+import { getOrganization, onRequestWait } from './zoho.js'
 import {
   authorizeUrl,
   completeConnect,
@@ -111,6 +111,13 @@ export default function App() {
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' })
+  // Seconds until Zoho calls flow again (held back to stay under Zoho's per-minute limit); 0 when not waiting
+  const [waitSeconds, setWaitSeconds] = useState(0)
+  useEffect(() => {
+    onRequestWait(setWaitSeconds)
+    return () => onRequestWait(null)
+  }, [])
+  const waitNote = waitSeconds > 0 ? `Pausing ${waitSeconds}s to stay within Zoho's per-minute limit…` : ''
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
@@ -465,6 +472,7 @@ export default function App() {
     return (
       <div className="flex min-h-screen flex-col bg-white pb-12">
         <p className="p-4 text-sm text-slate-500">{status || 'Loading…'}</p>
+        {waitNote && <p className="px-4 text-xs text-amber-700">{waitNote}</p>}
         <Credit />
       </div>
     )
@@ -610,9 +618,9 @@ export default function App() {
           <div className="flex items-center gap-1">
             <span
               className={`text-[11px] ${saveState.kind === 'error' ? 'text-rose-600' : 'text-slate-400'}`}
-              title={saveState.kind === 'error' ? saveState.message : undefined}
+              title={saveState.kind === 'error' ? saveState.message : waitNote || undefined}
             >
-              {saveState.kind === 'saving' ? `Saving${saveState.progress ? ` ${saveState.progress}` : ''}…` : saveState.kind === 'saved' ? 'Saved' : saveState.kind === 'error' ? 'Not saved' : ''}
+              {saveState.kind === 'saving' ? `Saving${saveState.progress ? ` ${saveState.progress}` : ''}${waitSeconds > 0 ? ` (waiting ${waitSeconds}s)` : ''}…`: saveState.kind === 'saved' ? 'Saved' : saveState.kind === 'error' ? 'Not saved' : ''}
             </span>
             <button
               type="button"

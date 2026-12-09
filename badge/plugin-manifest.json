@@ -5,7 +5,9 @@
   "service": "COMMERCE",
   "whiteListedDomains": [
     "https://www.zohoapis.in",
-    "https://accounts.zoho.in"
+    "https://accounts.zoho.in",
+    "https://www.zohoapis.com",
+    "https://accounts.zoho.com"
   ],
   "modules": {
     "widgets": [
