@@ -128,6 +128,24 @@ export const CUSTOM_BADGE_MAX = 15
 /** Most badges one product can show (widget and storefront) */
 export const MAX_BADGES_PER_PRODUCT = 3
 
+/** Most products that can carry badges at once (the extension's limit, whatever the store's size) */
+export const MAX_BADGED_PRODUCTS = 100
+
+/**
+ * Short fingerprint of what the storefront code shows (every product's badges and the style). Saved when the code
+ * is generated; a different fingerprint later means the pasted code is out of date.
+ */
+export function setupHash(badges: BadgeMap, style: BadgeStyle): string {
+  const entries = Object.keys(badges)
+    .filter((id) => (badges[id] || []).length)
+    .sort()
+    .map((id) => `${id}:${badges[id].map((b) => b.toLowerCase()).join(',')}`)
+  const text = `${entries.join(';')}|${style.font},${style.size},${style.weight},${style.position}`
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36) + text.length.toString(36)
+}
+
 /** Trims and collapses whitespace; returns '' for blank input. Length is checked separately. */
 export function cleanLabel(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ')

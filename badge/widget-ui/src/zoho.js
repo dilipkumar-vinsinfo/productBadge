@@ -73,56 +73,99 @@ function readResponse(res) {
   return { status, body: body || {} }
 }
 
+
 // ---------- Request limit ----------
-// Zoho allows a store only so many API calls a minute; going over blocks the store's calls for a while
-// ("exceeded the maximum number of requests per minute"). Every call goes through one rolling-minute
-// budget, kept well under Zoho's limit, and a call Zoho still turns away waits and is tried again.
+// Zoho allows a store 100 API calls a minute (API docs, "API Call Limit"); going over makes Zoho refuse calls for a
+// while. The widget counts its calls in a rolling minute and keeps under that:
+// - The count is kept in localStorage, so a refresh (or a second tab) doesn't start again from zero while Zoho still
+//   counts the calls of the last minute. That was what made "Loading products…" wait after a refresh.
+// - Reading badges is background work with its own, smaller share, so the product list, saving and token calls
+//   always have room and don't wait behind it.
+// A call Zoho still refuses as "too many" waits a little and is tried again.
 
-const CALLS_PER_MINUTE = 50
+const CALLS_PER_MINUTE = 90 // all calls together, under Zoho's 100
+const BACKGROUND_PER_MINUTE = 60 // badge reading; the other 30 are kept free for everything else
 const MINUTE_MS = 60000
-const THROTTLE_PAUSE_MS = 60000 // how long to hold every call after Zoho says "too many"
-const THROTTLE_RETRIES = 2
+const THROTTLE_PAUSE_MS = 20000 // after Zoho says "too many": wait, then try again (its minute keeps rolling)
+const THROTTLE_RETRIES = 4
+const CALLS_KEY = 'product-badge:zoho-calls'
 
-const sentAt = [] // start times of the calls in the last minute
-let pausedUntil = 0
+let memory = { s: [], b: [], p: 0 } // used when localStorage isn't available
 let waitListener = null
 
-/** Tells the screen when calls are held back: seconds left, or 0 when they flow again */
+/** Tells the screen when calls are held back: (seconds left, 'pace' | 'zoho'), or 0 when they flow again */
 export function onRequestWait(listener) {
   waitListener = listener
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function takeTurn() {
+function readCalls() {
+  let data = memory
+  try {
+    const text = localStorage.getItem(CALLS_KEY)
+    if (text) data = JSON.parse(text)
+  } catch {
+    /* blocked storage: keep the in-memory count */
+  }
+  const now = Date.now()
+  const recent = (list) => (Array.isArray(list) ? list.filter((t) => Number.isFinite(t) && now - t < MINUTE_MS && t <= now + 1000) : [])
+  return { s: recent(data.s).sort((a, b) => a - b), b: recent(data.b).sort((a, b) => a - b), p: Number(data.p) || 0 }
+}
+
+function writeCalls(data) {
+  memory = data
+  try {
+    localStorage.setItem(CALLS_KEY, JSON.stringify(data))
+  } catch {
+    /* blocked storage: the in-memory count still works */
+  }
+}
+
+/** Waits until this call fits in the minute; background calls also stay within their own share */
+async function takeTurn(background) {
   let waited = false
   for (;;) {
     const now = Date.now()
-    while (sentAt.length && now - sentAt[0] >= MINUTE_MS) sentAt.shift()
-    const wait = Math.max(pausedUntil - now, sentAt.length >= CALLS_PER_MINUTE ? sentAt[0] + MINUTE_MS - now : 0)
+    const calls = readCalls()
+    const allFull = calls.s.length >= CALLS_PER_MINUTE ? calls.s[calls.s.length - CALLS_PER_MINUTE] + MINUTE_MS - now : 0
+    const shareFull = background && calls.b.length >= BACKGROUND_PER_MINUTE ? calls.b[calls.b.length - BACKGROUND_PER_MINUTE] + MINUTE_MS - now : 0
+    const refused = calls.p - now
+    const wait = Math.max(refused, allFull, shareFull)
     if (wait <= 0) {
-      sentAt.push(now)
+      calls.s.push(now)
+      if (background) calls.b.push(now)
+      writeCalls(calls)
       if (waited && waitListener) waitListener(0)
       return
     }
     waited = true
-    if (waitListener) waitListener(Math.ceil(wait / 1000))
+    if (waitListener) waitListener(Math.ceil(wait / 1000), refused > 0 && refused >= Math.max(allFull, shareFull) ? 'zoho' : 'pace')
     await sleep(Math.min(wait, 1000))
   }
 }
 
+function pauseAfterRefusal() {
+  const calls = readCalls()
+  calls.p = Math.max(calls.p, Date.now() + THROTTLE_PAUSE_MS)
+  writeCalls(calls)
+}
+
 function isThrottled(status, body) {
   const message = String((body && (body.message || body.errorMessage || body.error)) || '')
-  return status === 429 || /maximum number of requests|too many requests|rate limit|blocked for some time/i.test(message)
+  const code = Number(body && body.code)
+  // 44: per-minute limit · 45: call rate limit · 1070: too many calls in progress at once
+  return status === 429 || code === 44 || code === 45 || code === 1070 ||/maximum number of requests|too many requests|rate limit|blocked for some time/i.test(message)
 }
 
 // Makes an HTTP call through Zoho's servers (not the browser), so CORS doesn't apply.
 // No connection is used: the caller passes its own headers (e.g. Authorization).
 // The target domain must be listed in plugin-manifest.json -> whiteListedDomains.
-export async function zohoRequest(options, step) {
+// `background: true` for work that may wait (reading badges); everything else goes first.
+export async function zohoRequest(options, step, { background = false } = {}) {
   await initZoho()
   for (let attempt = 0; ; attempt++) {
-    await takeTurn()
+    await takeTurn(background)
     let res
     try {
       res = await withTimeout(
@@ -146,6 +189,6 @@ export async function zohoRequest(options, step) {
         res,
       )
     }
-    pausedUntil = Math.max(pausedUntil, Date.now() + THROTTLE_PAUSE_MS)
+    pauseAfterRefusal()
   }
 }

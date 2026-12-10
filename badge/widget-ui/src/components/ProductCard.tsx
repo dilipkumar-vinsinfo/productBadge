@@ -13,6 +13,10 @@ interface Props {
   selected: boolean
   onToggle: () => void
   onEdit: () => void
+  /** Its badges are still being read: shown as loading */
+  loading?: boolean
+  /** Editing not available yet (badges of the store still loading) */
+  locked?: boolean
 }
 
 /** Badges shown before the "+n" chip, as on the storefront */
@@ -30,7 +34,7 @@ const CORNER: Record<BadgePosition, string> = {
   'bottom-right': 'bottom-1.5 right-1.5 items-end',
 }
 
-export function ProductCard({ product, badges, colors, position, currency, selected, onToggle, onEdit }: Props) {
+export function ProductCard({ product, badges, colors, position, currency, selected, onToggle, onEdit, loading = false, locked = false }: Props) {
   const [open, setOpen] = useState(false)
   // Tries the small image, then the original, then falls back to the initial
   const [failedImages, setFailedImages] = useState(0)
@@ -79,8 +83,17 @@ export function ProductCard({ product, badges, colors, position, currency, selec
           )}
         </button>
 
+        {loading && (
+          <span className={`absolute z-[1] flex ${CORNER[position]}`}>
+            <span className="flex items-center gap-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 shadow-sm">
+              <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-500" aria-hidden />
+              Loading
+            </span>
+          </span>
+        )}
+
         {/* Assigned badges in the chosen corner: the first one, then "+n" which shows the rest */}
-        {badges.length > 0 && (
+        {!loading && badges.length > 0 && (
           <span className={`absolute z-[1] flex max-w-[75%] gap-1 ${bottom ? 'flex-col-reverse' : 'flex-col'} ${CORNER[position]}`}>
             <span className={`flex items-center gap-1 ${position.endsWith('right') ? 'flex-row' : ''}`}>
               <BadgeChip label={shown[0]} colors={colors} />
@@ -118,8 +131,9 @@ export function ProductCard({ product, badges, colors, position, currency, selec
         <button
           type="button"
           onClick={onEdit}
-          className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-indigo-600"
-          title="Edit badges"
+          aria-disabled={locked}
+          className={`rounded p-1 ${locked ? 'cursor-not-allowed text-slate-300' : 'text-slate-500 hover:bg-slate-100 hover:text-indigo-600'}`}
+          title={locked ? 'Badges still loading' : 'Edit badges'}
           aria-label={`Edit badges for ${product.name}`}
         >
           <PencilIcon />

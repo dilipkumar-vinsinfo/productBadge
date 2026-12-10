@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { applyBadges, isPredefined } from './badges'
-import type { BadgeMap, BadgeStore, BadgeStyle, BulkMode, CustomColors, Product } from './types'
+import { MAX_BADGED_PRODUCTS, applyBadges, setupHash } from './badges'
+import type { BadgeMap, BadgeStore, BadgeStyle, BulkMode, Product } from './types'
 import { getOrganization, onRequestWait } from './zoho.js'
 import {
   authorizeUrl,
@@ -47,10 +47,18 @@ function reloadOnce(): boolean {
   return true
 }
 
-type SaveState = { kind: 'idle' } | { kind: 'saving'; progress?: string } | { kind: 'saved' } | { kind: 'error'; message: string }
+type SaveState =
+  | { kind: 'idle' }
+  | { kind: 'saving'; progress?: string }
+  | { kind: 'saved' }
+  | { kind: 'error'; message: string; problem?: Problem }
 type Problem = { message: string; step?: string; raw?: unknown }
 
 const SAVE_DELAY_MS = 700
+/** Product cards per page */
+const PAGE_SIZE = 20
+const NO_COLORS = {}
+const NO_SETUP = { customTags: [], defaultTags: [] }
 
 function asProblem(err: unknown): Problem {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -113,11 +121,17 @@ export default function App() {
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' })
   // Seconds until Zoho calls flow again (held back to stay under Zoho's per-minute limit); 0 when not waiting
   const [waitSeconds, setWaitSeconds] = useState(0)
+  // 'zoho': Zoho itself refused a call as too many (e.g. calls from a moment ago); 'pace': the widget is spacing calls
+  const [waitReason, setWaitReason] = useState<'pace' | 'zoho'>('pace')
   useEffect(() => {
-    onRequestWait(setWaitSeconds)
+    onRequestWait((seconds: number, reason?: 'pace' | 'zoho') => {
+      setWaitSeconds(seconds)
+      if (reason) setWaitReason(reason)
+    })
     return () => onRequestWait(null)
   }, [])
-  const waitNote = waitSeconds > 0 ? `Pausing ${waitSeconds}s to stay within Zoho's per-minute limit…` : ''
+  // Shown to the user while calls are held back: no counts or seconds, just that it is still working.
+  const waitNote = waitSeconds <= 0 ? '' : 'Still loading, this may take a moment…'
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
@@ -126,6 +140,17 @@ export default function App() {
   const [publishing, setPublishing] = useState(false)
   const [styling, setStyling] = useState(false)
   const [toast, setToast] = useState('')
+  const [page, setPage] = useState(0)
+  // Badges of the products in the Badges Collection are read after the cards show; null once all are read
+  const [reading, setReading] = useState<{ done: number; total: number } | null>(null)
+  // While reading: false until the collection is read; then `unread` holds the products not read yet.
+  // Every other product can already be edited.
+  const [membersKnown, setMembersKnown] = useState(false)
+  const [unread, setUnread] = useState<Set<string>>(new Set())
+  // Number of the latest load, so an older one that is still running doesn't overwrite it
+  const loadSeq = useRef(0)
+  // Products on the page being viewed: their badges are read first
+  const pageIds = useRef<string[]>([])
 
   // Connect flow
   const [authLink, setAuthLink] = useState('')
@@ -143,26 +168,67 @@ export default function App() {
   // ---------- Loading ----------
 
   const loadData = useCallback(async (o: any) => {
+    const seq = ++loadSeq.current
+    const current = () => seq === loadSeq.current
     setView('loading')
     setProblem(null)
     setNotice('')
     setSelected(new Set())
+    setReading(null)
+    setMembersKnown(false)
+    setUnread(new Set())
     try {
+      // 1. Every product (GET /products, 200 per call): the cards show straight away
       setStatus('Loading products…')
       const storeUrl = toStoreUrl(o.store_url || o.website) || defaultStoreUrl(o)
       const list = await fetchAllProducts(o, (n: number) => setStatus(`Loading… ${n} products so far`))
-      // Badges and settings are read from each product's badge field
-      setStatus('Reading badges…')
-      const saved = await loadStore(o, list, (done: number, total: number) => setStatus(`Reading badges… ${done} of ${total} products`))
+      if (!current()) return
       const loaded = list.map((p: any) => toProduct(p, storeUrl, o.organization_id))
       setProducts(loaded)
-      // Drops badges of ids that match no card (deleted products, old per-variant badges); saved with the next change
-      setStore(tidyStore(saved.store, loaded))
-      setTimes(saved.times)
+      setStore(EMPTY_STORE)
+      setTimes({})
       setSaveState({ kind: 'idle' })
+      setPage(0)
       setStatus('')
+      setReading({ done: 0, total: 0 })
       setView('ready')
+
+      // 2. Badges: only the products in the Badges Collection are read, the page being viewed first
+      const saved = await loadStore(o, list, {
+        onMembers: (ids: string[]) => {
+          if (!current()) return
+          setUnread(new Set(ids))
+          setMembersKnown(true)
+        },
+        onBadges: (id: string, badges: string[]) => {
+          if (!current()) return
+          if (badges.length) setStore((prev) => ({ ...prev, badges: { ...prev.badges, [id]: badges } }))
+          setUnread((prev) => {
+            const next = new Set(prev)
+            next.delete(id)
+            return next
+          })
+        },
+        onProgress: (done: number, total: number) => {
+          if (current()) setReading({ done, total })
+        },
+        priority: () => pageIds.current,
+      })
+      if (!current()) return
+      // The badges shown are already the read ones plus any edits made while reading; the saved style is added now.
+      // Drops badges of ids that match no card (deleted products, old per-variant badges); saved with the next change
+      setStore((prev) => tidyStore({ ...saved.store, badges: prev.badges }, loaded))
+      setTimes((prev) => ({
+        changedAt: [prev.changedAt, saved.times.changedAt].filter(Boolean).sort().pop(),
+        publishedAt: saved.times.publishedAt ?? prev.publishedAt,
+        publishedHash: saved.times.publishedHash ?? prev.publishedHash,
+      }))
+      setUnread(new Set())
+      setReading(null)
     } catch (err: any) {
+      if (!current() || (err && err.stale)) return
+      setReading(null)
+      setUnread(new Set())
       setStatus('')
       if (err && err.notConnected) {
         setNotice(err.message)
@@ -246,7 +312,8 @@ export default function App() {
         setView('connect')
         setSaveState({ kind: 'error', message: 'Not saved: connect again to save.' })
       } else {
-        setSaveState({ kind: 'error', message: asProblem(err).message })
+        const problem = asProblem(err)
+        setSaveState({ kind: 'error', message: problem.message, problem })
       }
     }
   }, [org])
@@ -287,7 +354,8 @@ export default function App() {
   }
 
   function markPublished() {
-    const nextTimes = { ...times, publishedAt: new Date().toISOString() }
+    // The fingerprint of what was published is saved with the settings (badge edits then need no settings write)
+    const nextTimes = { ...times, publishedAt: new Date().toISOString(), publishedHash: setupHash(badgesById, store.style) }
     setTimes(nextTimes)
     if (inZoho) queueSave(store, nextTimes)
   }
@@ -387,12 +455,27 @@ export default function App() {
     })
   }, [products, badgesById, query, filter])
 
-  const publishSetup = useMemo(() => ({ customTags: store.customTags, defaultTags: store.defaultTags }), [store.customTags, store.defaultTags])
+  // Pages of cards; a new search or filter starts again at the first page
+  useEffect(() => setPage(0), [query, filter])
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount - 1)
+  const paged = visible.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+  pageIds.current = paged.map((p) => p.id)
+
   const allVisibleSelected = visible.length > 0 && visible.every((p) => selected.has(p.id))
   const badgedCount = products.filter((p) => badgesById[p.id].length > 0).length
-  const hasAnything = badgedCount > 0 || store.customTags.length > 0
+  // Including the products in the Badges Collection that aren't read yet
+  const badgedTotal = badgedCount + unread.size
+  const hasAnything = badgedCount > 0
   // The pasted storefront code holds the badges as they were when it was generated
-  const codeOutdated = Boolean(times.changedAt && (!times.publishedAt || times.changedAt > times.publishedAt)) && hasAnything
+  const currentHash = useMemo(() => setupHash(badgesById, store.style), [badgesById, store.style])
+  // Published since this build: compare fingerprints. Earlier publishes have no fingerprint: compare times.
+  const codeOutdated =
+    !reading &&
+    hasAnything &&
+    (times.publishedHash
+      ? currentHash !== times.publishedHash
+      : Boolean(times.changedAt && (!times.publishedAt || times.changedAt > times.publishedAt)))
 
   function toggle(id: string) {
     setSelected((prev) => {
@@ -412,20 +495,29 @@ export default function App() {
     })
   }
 
-  function handleSave(chosen: string[], mode: BulkMode, customTags: string[], customColors: CustomColors, defaultTags: string[]) {
-    if (!editing) return
-    const ids = editing.kind === 'single' ? [editing.productId] : Array.from(selected)
-    const tags = Array.from(new Set(customTags.filter((t) => !isPredefined(t))))
-    const badges = applyBadges(store.badges, ids, chosen, mode)
-    // Products without badges are left out entirely, to keep the stored data small
-    for (const id of Object.keys(badges)) if (!badges[id].length) delete badges[id]
-    const next: BadgeStore = {
-      badges,
-      customTags: tags,
-      defaultTags: defaultTags.filter((d) => tags.some((t) => t.toLowerCase() === d.toLowerCase())),
-      customColors,
-      style: store.style,
+  /** A product can be edited once its badges are known: read already, or not in the Badges Collection */
+  /** Editing waits until every badge is read, so counts, the 100 limit and the collection are right */
+  function openEditor(next: Editing) {
+    if (reading) {
+      setToast('Badges are still loading. You can edit as soon as they are all read.')
+      return
     }
+    setEditing(next)
+  }
+
+  function handleSave(chosen: string[], mode: BulkMode): string | void {
+    if (!editing) return
+    if (reading) return 'Badges are still loading. Try again once they are all read.'
+    const ids = editing.kind === 'single' ? [editing.productId] : Array.from(selected)
+    const badges = applyBadges(store.badges, ids, chosen, mode)
+    // Products without badges are left out entirely (they leave the Badges Collection when saved)
+    for (const id of Object.keys(badges)) if (!badges[id].length) delete badges[id]
+    // Products not read yet still count: they are in the Badges Collection
+    const after = Object.keys(badges).length + unread.size
+    if (after > MAX_BADGED_PRODUCTS && after > badgedTotal) {
+      return `Only ${MAX_BADGED_PRODUCTS} products can have badges. This would make ${after} (${badgedTotal} have badges now). Remove badges from other products first, or choose fewer products.`
+    }
+    const next: BadgeStore = { badges, customTags: [], defaultTags: [], customColors: {}, style: store.style }
     const count = ids.length === 1 ? '1 product' : `${ids.length} products`
     if (persist(next, `Badges updated for ${count}.`)) {
       setEditing(null)
@@ -437,31 +529,30 @@ export default function App() {
     if (persist({ ...store, style }, 'Badge style saved.')) setStyling(false)
   }
 
-  function usageCount(label: string): number {
-    const key = label.toLowerCase()
-    return products.filter((p) => badgesById[p.id].some((b) => b.toLowerCase() === key)).length
-  }
-
-  function handleDeleteCustom(label: string) {
-    const key = label.toLowerCase()
-    const badges: BadgeMap = {}
-    for (const [id, list] of Object.entries(store.badges)) {
-      const kept = list.filter((b) => b.toLowerCase() !== key)
-      if (kept.length) badges[id] = kept
-    }
-    const customColors = { ...store.customColors }
-    delete customColors[key]
-    persist(
-      {
-        badges,
-        customTags: store.customTags.filter((t) => t.toLowerCase() !== key),
-        defaultTags: store.defaultTags.filter((t) => t.toLowerCase() !== key),
-        customColors,
-        style: store.style,
-      },
-      `Deleted "${label}".`,
-    )
-  }
+  const pager =
+    pageCount > 1 ? (
+      <nav className="flex items-center justify-between gap-2 text-xs text-slate-600" aria-label="Pages">
+        <button
+          type="button"
+          onClick={() => setPage(currentPage - 1)}
+          disabled={currentPage === 0}
+          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+        >
+          Previous
+        </button>
+        <span>
+          Page {currentPage + 1} of {pageCount}
+        </span>
+        <button
+          type="button"
+          onClick={() => setPage(currentPage + 1)}
+          disabled={currentPage >= pageCount - 1}
+          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
+        >
+          Next
+        </button>
+      </nav>
+    ) : null
 
   const editingProduct = editing?.kind === 'single' ? products.find((p) => p.id === editing.productId) : undefined
   const currency = (org && org.currency_symbol) || '₹'
@@ -612,7 +703,7 @@ export default function App() {
           <div>
             <h1 className="text-sm font-semibold text-slate-900">Product Badges</h1>
             <p className="text-[11px] text-slate-500">
-              {products.length} products · {badgedCount} with badges
+              {products.length} products · {badgedTotal}/{MAX_BADGED_PRODUCTS} with badges
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -641,12 +732,37 @@ export default function App() {
             Preview mode: sample products, nothing is saved. Open the widget inside Zoho Commerce for real data.
           </p>
         )}
+        {reading && (
+          <p className="flex items-center gap-2 rounded-md bg-indigo-50 px-2 py-1.5 text-[11px] text-indigo-800">
+            <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600" aria-hidden />
+            <span>
+              Loading your product badges… This may take a moment. Badges will appear on the products as they load.
+            </span>
+          </p>
+        )}
         {saveState.kind === 'error' && (
-          <div className="flex items-center gap-2 rounded-md bg-rose-50 px-2 py-1.5 text-[11px] text-rose-800">
-            <span className="flex-1 break-words">Couldn't save the last change: {saveState.message}</span>
-            <button type="button" onClick={flushSave} className="font-semibold underline">
-              Retry
-            </button>
+          <div className="space-y-1 rounded-md bg-rose-50 px-2 py-1.5 text-[11px] text-rose-800">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 break-words">Couldn't save the last change: {saveState.message}</span>
+              <button type="button" onClick={flushSave} className="font-semibold underline">
+                Retry
+              </button>
+            </div>
+            {saveState.problem && (saveState.problem.step || saveState.problem.raw !== undefined) && (
+              <details className="text-slate-600">
+                <summary className="cursor-pointer">Technical details</summary>
+                <pre className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-white p-2 text-[10px]">
+                  {technicalDetails(saveState.problem)}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard && navigator.clipboard.writeText(technicalDetails(saveState.problem!)).then(() => setToast('Technical details copied.'))}
+                  className="mt-1 underline"
+                >
+                  Copy technical details
+                </button>
+              </details>
+            )}
           </div>
         )}
         {codeOutdated && (
@@ -659,14 +775,18 @@ export default function App() {
           <button
             type="button"
             onClick={() => setStyling(true)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            disabled={Boolean(reading)}
+            title={reading ? 'Available once all badges are read (the saved style loads with them)' : undefined}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             Badge style
           </button>
           <button
             type="button"
             onClick={() => setPublishing(true)}
-            className="flex-1 rounded-md bg-indigo-600 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            disabled={Boolean(reading)}
+            title={reading ? 'Available once all badges are read' : undefined}
+            className="flex-1 rounded-md bg-indigo-600 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
           >
             Publish to storefront
           </button>
@@ -705,20 +825,24 @@ export default function App() {
         {visible.length === 0 ? (
           <p className="py-8 text-center text-xs text-slate-500">{products.length ? 'No products match.' : 'No products in this store yet.'}</p>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
-            {visible.map((p) => (
-              <ProductCard
-                key={p.id}
-                product={p}
-                badges={badgesById[p.id]}
-                colors={store.customColors}
-                position={store.style.position}
-                currency={currency}
-                selected={selected.has(p.id)}
-                onToggle={() => toggle(p.id)}
-                onEdit={() => setEditing({ kind: 'single', productId: p.id })}
-              />
-            ))}
+          <div className="space-y-3">
+            {pager}
+            <div className="grid grid-cols-2 gap-2">
+              {paged.map((p) => (
+                <ProductCard
+                  key={p.id}
+                  product={p}
+                  badges={badgesById[p.id]}
+                  colors={NO_COLORS}
+                  position={store.style.position}
+                  currency={currency}
+                  selected={selected.has(p.id)}
+                  onToggle={() => toggle(p.id)}
+                  onEdit={() => openEditor({ kind: 'single', productId: p.id })}
+                />
+              ))}
+            </div>
+            {pager}
           </div>
         )}
         {inZoho && (
@@ -740,8 +864,8 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setEditing({ kind: 'bulk' })}
-            className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            onClick={() => openEditor({ kind: 'bulk' })}
+            className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
           >
             Assign badges
           </button>
@@ -753,9 +877,9 @@ export default function App() {
       {publishing && (
         <PublishDialog
           badges={badgesById}
-          colors={store.customColors}
+          colors={NO_COLORS}
           style={store.style}
-          setup={publishSetup}
+          setup={NO_SETUP}
           onCopied={markPublished}
           onClose={() => setPublishing(false)}
         />
@@ -769,14 +893,9 @@ export default function App() {
           title={editing.kind === 'single' ? 'Edit badges' : 'Assign badges'}
           subtitle={editing.kind === 'single' ? editingProduct?.name ?? '' : `${selected.size} selected products`}
           initial={editing.kind === 'single' ? badgesById[editing.productId] ?? [] : []}
-          customTags={store.customTags}
-          defaultTags={store.defaultTags}
-          customColors={store.customColors}
           saving={false}
-          usageCount={usageCount}
           onCancel={() => setEditing(null)}
           onSave={handleSave}
-          onDeleteCustom={handleDeleteCustom}
         />
       )}
     </div>

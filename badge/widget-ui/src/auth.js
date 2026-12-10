@@ -12,8 +12,15 @@ const CLIENT_ID = import.meta.env.VITE_ZOHO_CLIENT_ID
 const CLIENT_SECRET = import.meta.env.VITE_ZOHO_CLIENT_SECRET
 const REDIRECT_OVERRIDE = import.meta.env.VITE_ZOHO_REDIRECT_URI // optional: a callback page hosted elsewhere
 
-// items.READ: the product list · items.UPDATE: each product's badge field, where badges and settings are saved (see storage.ts)
-const REQUIRED_SCOPES = ['ZohoCommerce.items.READ', 'ZohoCommerce.items.UPDATE']
+// items.READ: the product list · items.UPDATE: each product's badge field (see storage.ts)
+// fullaccess.READ/CREATE/DELETE: the "Badges Collection" (find it, create it, add and remove its products)
+const REQUIRED_SCOPES = [
+  'ZohoCommerce.items.READ',
+  'ZohoCommerce.items.UPDATE',
+  'ZohoCommerce.fullaccess.READ',
+  'ZohoCommerce.fullaccess.CREATE',
+  'ZohoCommerce.fullaccess.DELETE',
+]
 export const SCOPE = REQUIRED_SCOPES.join(',')
 const REFRESH_MARGIN_MS = 5 * 60 * 1000 // renew 5 minutes before the hour runs out
 const STORAGE_PREFIX = 'product-badge:zoho:'
@@ -146,7 +153,7 @@ function markRejected(org, token) {
 }
 
 // The shared copy carries no scope list, so it's only trusted when saved after the last scope change
-const SHARED_SCOPE_VERSION = 2
+const SHARED_SCOPE_VERSION = 3 // 3: collection permissions added
 
 /**
  * True when this browser can work without Connect: it has its own copy, or the store's shared approval
@@ -177,7 +184,7 @@ export async function restoreApproval(org) {
 export function connectReason(org) {
   const saved = readSaved(org)
   if (saved && saved.refreshToken && !isConnected(org)) {
-    return 'Product Badge now saves badges on each product, which needs one more permission. Connect once more and click Accept.'
+    return 'Product Badge now keeps badged products in a "Badges Collection", which needs more permissions. Connect once more and click Accept.'
   }
   return ''
 }
