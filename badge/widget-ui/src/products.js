@@ -73,8 +73,25 @@ export function defaultStoreUrl(org) {
   }
 }
 
-// Zoho's image server for store product pictures; needs only the organization id, not the store address
-const IMAGE_HOST = 'https://lyra.zohoecommerce.com'
+// Zoho's image servers for store product pictures (need only the organization id, not the store address).
+// Each data center has its own: India stores use lyra, US (.com) stores use orion. The store's own region is
+// tried first, then the others, so a wrong guess still finds the picture.
+const IMAGE_HOSTS = {
+  in: 'https://lyra.zohoecommerce.com',
+  com: 'https://orion.zohoecommerce.com',
+}
+
+function imageHostsFor(org) {
+  let region = 'com'
+  try {
+    const host = new URL(org && org.api_root_endpoint).hostname // www.zohoapis.in / www.zohoapis.com
+    if (host.startsWith('www.zohoapis.')) region = host.slice('www.zohoapis.'.length)
+  } catch {
+    /* unknown: start with .com */
+  }
+  const first = IMAGE_HOSTS[region]
+  return [first, ...Object.values(IMAGE_HOSTS).filter((h) => h !== first)].filter(Boolean)
+}
 
 // File name of the product's main picture ("BS.jpg"), wherever this API version puts it
 function imageFileName(p) {
@@ -88,7 +105,7 @@ function imageFileName(p) {
 //   https://lyra.zohoecommerce.com/<org id>/product-images/<product id>-<name>-w320.webp   (and the original)
 //   <store>/product-images/<product id>-<name>-w320.webp                                   (and the original)
 // Tried in order until one loads; none (no picture) -> the card shows the name's first letter.
-export function imageUrls(product, storeUrl, orgId) {
+export function imageUrls(product, storeUrl, orgId, org) {
   const file = imageFileName(product)
   if (!file) return []
   const stem = encodeURIComponent(file.replace(/\.[^.]+$/, ''))
@@ -96,22 +113,25 @@ export function imageUrls(product, storeUrl, orgId) {
   const id = product.product_id
   const urls = []
   if (orgId) {
-    urls.push(`${IMAGE_HOST}/${orgId}/product-images/${id}-${stem}-w320.webp`)
-    urls.push(`${IMAGE_HOST}/${orgId}/product-images/${id}-${name}`)
+    for (const host of imageHostsFor(org)) {
+      urls.push(`${host}/${orgId}/product-images/${id}-${stem}-w320.webp`)
+      urls.push(`${host}/${orgId}/product-images/${id}-${name}`)
+    }
   }
-  if (storeUrl) {
-    urls.push(`${storeUrl}/product-images/${id}-${stem}-w320.webp`)
-    urls.push(`${storeUrl}/product-images/${id}-${name}`)
+  const stores = [storeUrl, org ? defaultStoreUrl(org) : ''].filter((u, i, all) => u && all.indexOf(u) === i)
+  for (const store of stores) {
+    urls.push(`${store}/product-images/${id}-${stem}-w320.webp`)
+    urls.push(`${store}/product-images/${id}-${name}`)
   }
   return urls
 }
 
 // A Products API item in the shape the widget's cards use (see Product in types.ts)
-export function toProduct(p, storeUrl, orgId) {
+export function toProduct(p, storeUrl, orgId, org) {
   const v = (p.variants && p.variants[0]) || {}
   const price = Number(p.min_rate != null ? p.min_rate : v.rate)
   const label = Number(v.label_rate != null ? v.label_rate : p.label_rate)
-  const images = imageUrls(p, storeUrl, orgId)
+  const images = imageUrls(p, storeUrl, orgId, org)
   const [image = null, imageFallback] = images
   const stock = p.overall_stock != null ? p.overall_stock : v.stock_on_hand
   return {

@@ -183,7 +183,7 @@ export default function App() {
       const storeUrl = toStoreUrl(o.store_url || o.website) || defaultStoreUrl(o)
       const list = await fetchAllProducts(o, (n: number) => setStatus(`Loading… ${n} products so far`))
       if (!current()) return
-      const loaded = list.map((p: any) => toProduct(p, storeUrl, o.organization_id))
+      const loaded = list.map((p: any) => toProduct(p, storeUrl, o.organization_id, o))
       setProducts(loaded)
       setStore(EMPTY_STORE)
       setTimes({})
