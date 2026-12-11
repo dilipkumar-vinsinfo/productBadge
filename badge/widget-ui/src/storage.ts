@@ -20,8 +20,8 @@
 // Every call goes through zohoRequest, which keeps the store under Zoho's 100 calls a minute.
 import { zohoRequest, ZohoError } from './zoho.js'
 import { getAccessToken, NotConnectedError } from './auth.js'
-import { DEFAULT_STYLE, MAX_BADGED_PRODUCTS, MAX_BADGES_PER_PRODUCT, isPredefined, normalizeStyle } from './badges'
-import type { BadgeMap, BadgeStore } from './types'
+import { CUSTOM_BADGE_MAX, DEFAULT_STYLE, MAX_BADGED_PRODUCTS, MAX_BADGES_PER_PRODUCT, cleanLabel, isPredefined, normalizeColors, normalizeStyle } from './badges'
+import type { BadgeMap, BadgeStore, CustomColors } from './types'
 
 /** API name of the item-level multi-line field (read as import.meta.env.VITE_… on its own: see README) */
 export const ITEM_BADGE_FIELD: string = import.meta.env.VITE_ZOHO_ITEM_BADGE_FIELD || 'cf__in_1yjf6fp_badge'
@@ -126,30 +126,58 @@ export function badgedIds(badges: BadgeMap): string[] {
 // ---------- Reading the field ----------
 
 /** Only predefined badges, at most MAX_BADGES_PER_PRODUCT, without repeats */
+/** A badge name worth keeping: a preset, or a custom name of at most CUSTOM_BADGE_MAX characters */
+export function validBadge(raw: unknown): string {
+  const label = cleanLabel(String(raw ?? ''))
+  if (!label) return ''
+  if (isPredefined(label)) return label
+  return label.length <= CUSTOM_BADGE_MAX ? label : ''
+}
+
 function cleanBadges(list: unknown[]): string[] {
   const out: string[] = []
   for (const raw of list) {
-    const label = String(raw).trim()
-    if (label && isPredefined(label) && !out.some((b) => b.toLowerCase() === label.toLowerCase())) out.push(label)
+    const label = validBadge(raw)
+    if (label && !out.some((b) => b.toLowerCase() === label.toLowerCase())) out.push(label)
   }
   return out.slice(0, MAX_BADGES_PER_PRODUCT)
 }
 
-/** The field's text: a badge list, or { b: badges, s: settings } on the settings product */
-function parseValue(value: unknown): { badges: string[]; settings?: any } {
-  if (Array.isArray(value)) return { badges: cleanBadges(value) }
+/** Colours of a product's own custom badges (presets have fixed colours), keyed by the lowercased name */
+function colorsOf(list: string[], colors: CustomColors | undefined): CustomColors {
+  const out: CustomColors = {}
+  for (const b of list) {
+    const key = b.toLowerCase()
+    if (!isPredefined(b) && colors && colors[key]) out[key] = colors[key]
+  }
+  return out
+}
+
+/**
+ * The field's text. Shapes:
+ *   ["New","Trending"]                                  presets only
+ *   {"b":["New","Eco Friendly"],"c":{"eco friendly":"#16a34a"}}   with custom badges: their colours ride along
+ *   {"b":[…],"c":{…},"s":{…}}                           the settings product also holds the style
+ */
+function parseValue(value: unknown): { badges: string[]; colors: CustomColors; settings?: any } {
+  if (Array.isArray(value)) return { badges: cleanBadges(value), colors: {} }
   const text = value == null ? '' : String(value).trim()
-  if (!text) return { badges: [] }
+  if (!text) return { badges: [], colors: {} }
   try {
     const data = JSON.parse(text)
-    if (Array.isArray(data)) return { badges: cleanBadges(data) }
+    if (Array.isArray(data)) return { badges: cleanBadges(data), colors: {} }
     if (data && typeof data === 'object') {
-      return { badges: Array.isArray(data.b) ? cleanBadges(data.b) : [], settings: data.s && typeof data.s === 'object' ? data.s : undefined }
+      const badges = Array.isArray(data.b) ? cleanBadges(data.b) : []
+      return {
+        badges,
+        colors: colorsOf(badges, normalizeColors(data.c)),
+        settings: data.s && typeof data.s === 'object' ? data.s : undefined,
+      }
     }
   } catch {
     /* not JSON: typed by hand */
   }
-  return { badges: cleanBadges(text.split(',')) }
+  return { badges: cleanBadges(text.split(',')), colors: {} }
 }
 
 /** The field in one product or variant object, in whichever shape Zoho answers */
@@ -548,7 +576,7 @@ async function syncCollection(org: Org, token: string, wanted: Set<string>): Pro
 
 export interface LoadOptions {
   /** Called as each badged product is read, so its card can show its badges straight away */
-  onBadges?: (productId: string, badges: string[]) => void
+  onBadges?: (productId: string, badges: string[], colors: CustomColors) => void
   onProgress?: (done: number, total: number) => void
   /** Products to read first (e.g. the ones on the page being viewed) */
   priority?: () => string[]
@@ -571,6 +599,7 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
   for (const p of rawProducts) variants.set(String(p.product_id), variantIds(p))
   const saved = new Map<string, string>()
   const badges: BadgeMap = {}
+  const customColors: CustomColors = {}
   let settings: any = null
 
   const token = await getAccessToken(org)
@@ -611,18 +640,19 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
     unread.delete(id)
     const parsed = parseValue(text)
     if (parsed.badges.length) badges[id] = parsed.badges
+    Object.assign(customColors, parsed.colors)
     if (parsed.settings && (!settings || stamp(parsed.settings) > stamp(settings))) {
       settings = parsed.settings
       settingsHolder.set(key, id)
     }
     done++
-    if (options.onBadges) options.onBadges(id, parsed.badges)
+    if (options.onBadges) options.onBadges(id, parsed.badges, parsed.colors)
     if (options.onProgress) options.onProgress(done, toRead.length)
   })
   if (stale()) throw Object.assign(new ZohoError('Loading', 'A newer load replaced this one.', null), { stale: true })
 
   const base = settings ? decodeSettings(settings) : { store: EMPTY_STORE, times: {} }
-  return { store: { ...base.store, badges }, times: base.times }
+  return { store: { ...base.store, badges, customColors }, times: base.times }
 }
 
 // ---------- Writing the field ----------
@@ -770,7 +800,10 @@ async function writeProduct(org: Org, token: string, productId: string, value: s
 /** What a product's field should hold now */
 function valueFor(id: string, store: BadgeStore, anchor: string | undefined, settings: object | undefined): string {
   const list = store.badges[id] || []
-  if (id === anchor && settings) return JSON.stringify({ b: list, s: settings })
+  const c = colorsOf(list, store.customColors)
+  const hasCustom = Object.keys(c).length > 0
+  if (id === anchor && settings) return JSON.stringify(hasCustom ? { b: list, c, s: settings } : { b: list, s: settings })
+  if (hasCustom) return JSON.stringify({ b: list, c })
   return list.length ? JSON.stringify(list) : ''
 }
 
@@ -779,9 +812,13 @@ function valueFor(id: string, store: BadgeStore, anchor: string | undefined, set
  * changed, or it still carries settings it should no longer hold. Compared by meaning, not by text, so fields
  * written by earlier builds (or spaced differently) aren't rewritten when nothing about them changed.
  */
-function needsWrite(savedText: string, list: string[], isAnchor: boolean, settings: object | undefined): boolean {
+function needsWrite(savedText: string, list: string[], colors: CustomColors, isAnchor: boolean, settings: object | undefined): boolean {
   const current = parseValue(savedText)
-  if (current.badges.join('|').toLowerCase() !== list.join('|').toLowerCase()) return true
+  if (current.badges.join('|') !== list.join('|')) return true
+  // A custom badge's colour changed (or was never saved on this product)
+  const wanted = colorsOf(list, colors)
+  const keys = new Set([...Object.keys(wanted), ...Object.keys(current.colors)])
+  for (const k of keys) if (wanted[k] !== current.colors[k]) return true
   if (isAnchor && settings) return !current.settings || !sameSettings(current.settings, settings)
   return false
 }
@@ -822,7 +859,7 @@ export async function saveStore(
 
   const ids = new Set([...saved.keys(), ...wanted].filter((id) => !unread.has(id)))
   const work = [...ids]
-    .filter((id) => needsWrite(saved.get(id) ?? '', store.badges[id] || [], id === anchor, settings) || (id !== anchor && id === holder && Boolean(found)))
+    .filter((id) => needsWrite(saved.get(id) ?? '', store.badges[id] || [], store.customColors, id === anchor, settings) || (id !== anchor && id === holder && Boolean(found)))
     .map((id) => ({ id, value: valueFor(id, store, anchor, settings) }))
 
   const token = await getAccessToken(org)
@@ -878,7 +915,7 @@ export function tidyStore(store: BadgeStore, products: { id: string; variantIds?
     const list: string[] = []
     for (const id of [p.id, ...(p.variantIds || [])]) {
       for (const b of store.badges[id] || []) {
-        if (isPredefined(b) && !list.some((x) => x.toLowerCase() === b.toLowerCase())) list.push(b)
+        if (validBadge(b) && !list.some((x) => x.toLowerCase() === b.toLowerCase())) list.push(b)
       }
     }
     if (list.length) badges[p.id] = list.slice(0, MAX_BADGES_PER_PRODUCT)

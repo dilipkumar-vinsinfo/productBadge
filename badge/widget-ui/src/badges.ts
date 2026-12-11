@@ -135,12 +135,22 @@ export const MAX_BADGED_PRODUCTS = 100
  * Short fingerprint of what the storefront code shows (every product's badges and the style). Saved when the code
  * is generated; a different fingerprint later means the pasted code is out of date.
  */
-export function setupHash(badges: BadgeMap, style: BadgeStyle): string {
+export function setupHash(badges: BadgeMap, style: BadgeStyle, colors: CustomColors = {}): string {
+  const used = new Set<string>()
   const entries = Object.keys(badges)
     .filter((id) => (badges[id] || []).length)
     .sort()
-    .map((id) => `${id}:${badges[id].map((b) => b.toLowerCase()).join(',')}`)
-  const text = `${entries.join(';')}|${style.font},${style.size},${style.weight},${style.position}`
+    .map((id) => {
+      for (const b of badges[id]) used.add(b.toLowerCase())
+      return `${id}:${badges[id].map((b) => b.toLowerCase()).join(",")}`
+    })
+  // Colours of the custom badges in use (a colour change needs a new publish)
+  const colorText = [...used]
+    .filter((k) => colors[k] && !(k in BADGE_COLORS))
+    .sort()
+    .map((k) => `${k}=${colors[k]}`)
+    .join(',')
+  const text = `${entries.join(';')}|${style.font},${style.size},${style.weight},${style.position}${colorText ? `|${colorText}` : ''}`
   let h = 5381
   for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0
   return (h >>> 0).toString(36) + text.length.toString(36)

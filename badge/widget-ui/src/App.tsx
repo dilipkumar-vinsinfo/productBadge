@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MAX_BADGED_PRODUCTS, applyBadges, setupHash } from './badges'
-import type { BadgeMap, BadgeStore, BadgeStyle, BulkMode, Product } from './types'
+import { MAX_BADGED_PRODUCTS, applyBadges, isPredefined, setupHash } from './badges'
+import type { BadgeMap, BadgeStore, BadgeStyle, BulkMode, CustomColors, Product } from './types'
 import { getOrganization, onRequestWait } from './zoho.js'
 import {
   authorizeUrl,
@@ -57,7 +57,6 @@ type Problem = { message: string; step?: string; raw?: unknown }
 const SAVE_DELAY_MS = 700
 /** Product cards per page */
 const PAGE_SIZE = 20
-const NO_COLORS = {}
 const NO_SETUP = { customTags: [], defaultTags: [] }
 
 function asProblem(err: unknown): Problem {
@@ -200,9 +199,11 @@ export default function App() {
           setUnread(new Set(ids))
           setMembersKnown(true)
         },
-        onBadges: (id: string, badges: string[]) => {
+        onBadges: (id: string, badges: string[], colors: CustomColors) => {
           if (!current()) return
-          if (badges.length) setStore((prev) => ({ ...prev, badges: { ...prev.badges, [id]: badges } }))
+          if (badges.length) {
+            setStore((prev) => ({ ...prev, badges: { ...prev.badges, [id]: badges }, customColors: { ...prev.customColors, ...colors } }))
+          }
           setUnread((prev) => {
             const next = new Set(prev)
             next.delete(id)
@@ -355,7 +356,7 @@ export default function App() {
 
   function markPublished() {
     // The fingerprint of what was published is saved with the settings (badge edits then need no settings write)
-    const nextTimes = { ...times, publishedAt: new Date().toISOString(), publishedHash: setupHash(badgesById, store.style) }
+    const nextTimes = { ...times, publishedAt: new Date().toISOString(), publishedHash: setupHash(badgesById, store.style, store.customColors) }
     setTimes(nextTimes)
     if (inZoho) queueSave(store, nextTimes)
   }
@@ -468,7 +469,15 @@ export default function App() {
   const badgedTotal = badgedCount + unread.size
   const hasAnything = badgedCount > 0
   // The pasted storefront code holds the badges as they were when it was generated
-  const currentHash = useMemo(() => setupHash(badgesById, store.style), [badgesById, store.style])
+  const currentHash = useMemo(() => setupHash(badgesById, store.style, store.customColors), [badgesById, store.style, store.customColors])
+  // Custom badges used on any product, offered in the editor for reuse
+  const customBadges = useMemo(() => {
+    const out: string[] = []
+    for (const list of Object.values(badgesById)) {
+      for (const b of list) if (!isPredefined(b) && !out.some((x) => x.toLowerCase() === b.toLowerCase())) out.push(b)
+    }
+    return out.sort((a, b) => a.localeCompare(b))
+  }, [badgesById])
   // Published since this build: compare fingerprints. Earlier publishes have no fingerprint: compare times.
   const codeOutdated =
     !reading &&
@@ -505,7 +514,7 @@ export default function App() {
     setEditing(next)
   }
 
-  function handleSave(chosen: string[], mode: BulkMode): string | void {
+  function handleSave(chosen: string[], mode: BulkMode, colors: CustomColors): string | void {
     if (!editing) return
     if (reading) return 'Badges are still loading. Try again once they are all read.'
     const ids = editing.kind === 'single' ? [editing.productId] : Array.from(selected)
@@ -517,7 +526,8 @@ export default function App() {
     if (after > MAX_BADGED_PRODUCTS && after > badgedTotal) {
       return `Only ${MAX_BADGED_PRODUCTS} products can have badges. This would make ${after} (${badgedTotal} have badges now). Remove badges from other products first, or choose fewer products.`
     }
-    const next: BadgeStore = { badges, customTags: [], defaultTags: [], customColors: {}, style: store.style }
+    // Custom badge colours are saved on every product that has the badge (a changed colour updates them all)
+    const next: BadgeStore = { badges, customTags: [], defaultTags: [], customColors: { ...store.customColors, ...colors }, style: store.style }
     const count = ids.length === 1 ? '1 product' : `${ids.length} products`
     if (persist(next, `Badges updated for ${count}.`)) {
       setEditing(null)
@@ -840,7 +850,7 @@ export default function App() {
                   key={p.id}
                   product={p}
                   badges={badgesById[p.id]}
-                  colors={NO_COLORS}
+                  colors={store.customColors}
                   position={store.style.position}
                   currency={currency}
                   selected={selected.has(p.id)}
@@ -884,7 +894,7 @@ export default function App() {
       {publishing && (
         <PublishDialog
           badges={badgesById}
-          colors={NO_COLORS}
+          colors={store.customColors}
           style={store.style}
           setup={NO_SETUP}
           onCopied={markPublished}
@@ -900,6 +910,8 @@ export default function App() {
           title={editing.kind === 'single' ? 'Edit badges' : 'Assign badges'}
           subtitle={editing.kind === 'single' ? editingProduct?.name ?? '' : `${selected.size} selected products`}
           initial={editing.kind === 'single' ? badgesById[editing.productId] ?? [] : []}
+          customOptions={customBadges}
+          colors={store.customColors}
           saving={false}
           onCancel={() => setEditing(null)}
           onSave={handleSave}
