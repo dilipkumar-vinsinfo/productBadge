@@ -44,7 +44,7 @@ type Org = { organization_id: string; api_root_endpoint: string }
 
 // Zoho allows 10 calls in progress at once on paid plans (5 on free); the per-minute pace is kept by zohoRequest
 const WRITE_CONCURRENCY = 4
-const READ_CONCURRENCY = 4
+const READ_CONCURRENCY = 5
 
 /** Per organization: the text each product's field holds at Zoho (as last read or written) */
 const savedValues = new Map<string, Map<string, string>>()
@@ -203,7 +203,7 @@ function explain(step: string, status: number, body: any, raw: unknown): never {
   const message = (body && (body.message || body.errorMessage)) || ''
   if (code === 57 || code === 14 || status === 401 || /scope|not authorized|permission/i.test(message)) {
     throw new NotConnectedError(
-      "This store's approval doesn't allow everything Product Badge needs (saving badges on products and the Badges Collection). Connect again and click Accept.",
+      "This store's approval doesn't allow everything BadgeCraft needs (saving badges on products and the Badges Collection). Connect again and click Accept.",
     )
   }
   throw new ZohoError(step, message ? `${message}${code != null ? ` (code ${code})` : ''}` : 'Zoho returned an unexpected answer.', raw)

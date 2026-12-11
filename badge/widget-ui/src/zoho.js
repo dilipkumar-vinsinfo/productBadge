@@ -84,7 +84,7 @@ function readResponse(res) {
 // A call Zoho still refuses as "too many" waits a little and is tried again.
 
 const CALLS_PER_MINUTE = 90 // all calls together, under Zoho's 100
-const BACKGROUND_PER_MINUTE = 60 // badge reading; the other 30 are kept free for everything else
+const BACKGROUND_PER_MINUTE = 78 // badge reading; the other 12 are kept free for the product list, saves and tokens
 const MINUTE_MS = 60000
 const THROTTLE_PAUSE_MS = 20000 // after Zoho says "too many": wait, then try again (its minute keeps rolling)
 const THROTTLE_RETRIES = 4

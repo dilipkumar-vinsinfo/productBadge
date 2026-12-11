@@ -75,7 +75,7 @@ export function buildStorefrontSnippet(
     .map(([name, color]) => `  .pb-badges .pb-badge[data-badge="${name}"] { background: ${color}; }`)
     .join('\n')
 
-  return `${SNIPPET_START} Product Badge extension: storefront badges (generated ${stamp} UTC). Managed by the extension: publish from the widget instead of editing. To remove the badges, delete everything from this line down to PRODUCT-BADGE:END. -->
+  return `${SNIPPET_START} BadgeCraft extension: storefront badges (generated ${stamp} UTC). Managed by the extension: publish from the widget instead of editing. To remove the badges, delete everything from this line down to PRODUCT-BADGE:END. -->
 ${fontLink}<style>
   /* Font: ${font.label}, ${FONT_WEIGHTS.find((w) => w.value === style.weight)?.label} (${style.weight}), ${style.size}px. Spacing is in em so it scales with the size. */
   .pb-host { position: relative !important; }

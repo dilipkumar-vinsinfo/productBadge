@@ -588,7 +588,7 @@ export default function App() {
   if (view === 'connect' || view === 'waiting') {
     return (
       <div className="min-h-screen space-y-3 bg-white p-4 pb-12 text-slate-800">
-        <h1 className="text-sm font-semibold text-slate-900">Product Badges</h1>
+        <h1 className="text-sm font-semibold text-slate-900">BadgeCraft</h1>
         {notice && <p className="rounded-md bg-blue-50 px-2 py-1.5 text-[11px] text-blue-800">{notice}</p>}
         {status && <p className="text-xs text-slate-500">{status}</p>}
         <ProblemBox problem={problem} />
@@ -597,7 +597,7 @@ export default function App() {
           <section className="space-y-3">
             <h2 className="text-sm font-semibold">Connect this store</h2>
             <p className="text-xs leading-relaxed text-slate-600">
-              Product Badge needs your approval to read this store's products and save its badges. Click Connect, sign in to Zoho as this store's admin if
+              BadgeCraft needs your approval to read this store's products and save its badges. Click Connect, sign in to Zoho as this store's admin if
               asked, and click <b>Accept</b>. You do this once per store in this browser.
             </p>
             <button
@@ -701,7 +701,7 @@ export default function App() {
       <header className="sticky top-0 z-10 space-y-2 border-b border-slate-200 bg-white px-3 py-3">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-sm font-semibold text-slate-900">Product Badges</h1>
+            <h1 className="text-sm font-semibold text-slate-900">BadgeCraft</h1>
             <p className="text-[11px] text-slate-500">
               {products.length} products · {badgedTotal}/{MAX_BADGED_PRODUCTS} with badges
             </p>
@@ -735,8 +735,15 @@ export default function App() {
         {reading && (
           <p className="flex items-center gap-2 rounded-md bg-indigo-50 px-2 py-1.5 text-[11px] text-indigo-800">
             <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600" aria-hidden />
-            <span>
+            <span className="flex-1">
               Loading your product badges… This may take a moment. Badges will appear on the products as they load.
+              {/* Thin bar so it's clear the reading is moving (no numbers) */}
+              <span className="mt-1 block h-1 overflow-hidden rounded-full bg-indigo-100">
+                <span
+                  className="block h-full rounded-full bg-indigo-500 transition-all duration-500"
+                  style={{ width: `${reading.total ? Math.max(4, Math.round((reading.done / reading.total) * 100)) : 4}%` }}
+                />
+              </span>
             </span>
           </p>
         )}

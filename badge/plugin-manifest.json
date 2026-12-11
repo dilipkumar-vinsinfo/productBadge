@@ -13,9 +13,9 @@
     "widgets": [
       {
         "location": "application.allpages.sidebar",
-        "name": "Product Badge",
+        "name": "BadgeCraft",
         "url": "/app/widget.html",
-        "logo": "/app/img/logo.png"
+        "logo": "/app/img/logo-512.png"
       }
     ]
   },

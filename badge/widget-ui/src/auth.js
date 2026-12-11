@@ -184,7 +184,7 @@ export async function restoreApproval(org) {
 export function connectReason(org) {
   const saved = readSaved(org)
   if (saved && saved.refreshToken && !isConnected(org)) {
-    return 'Product Badge now keeps badged products in a "Badges Collection", which needs more permissions. Connect once more and click Accept.'
+    return 'BadgeCraft now keeps badged products in a "Badges Collection", which needs more permissions. Connect once more and click Accept.'
   }
   return ''
 }
