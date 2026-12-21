@@ -8,14 +8,16 @@ interface Props {
   colors: CustomColors
   style: BadgeStyle
   setup: SnippetSetup
+  /** productId → variant ids (themes that show variant pictures) */
+  variants: Record<string, string[]>
   /** Called when the admin copies the code: the widget records it as published */
   onCopied: () => void
   onClose: () => void
 }
 
 // Zoho's header-code API isn't available to extensions yet, so the admin pastes the generated code by hand.
-export function PublishDialog({ badges, colors, style, setup, onCopied, onClose }: Props) {
-  const code = useMemo(() => buildStorefrontSnippet(badges, style, colors, setup), [badges, style, colors, setup])
+export function PublishDialog({ badges, colors, style, setup, variants, onCopied, onClose }: Props) {
+  const code = useMemo(() => buildStorefrontSnippet(badges, style, colors, setup, variants), [badges, style, colors, setup, variants])
   const count = Object.values(badges).filter((l) => l.length).length
   const textRef = useRef<HTMLTextAreaElement>(null)
   const [copied, setCopied] = useState<'' | 'done' | 'select'>('')

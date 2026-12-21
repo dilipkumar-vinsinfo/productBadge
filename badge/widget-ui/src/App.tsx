@@ -470,6 +470,12 @@ export default function App() {
   const hasAnything = badgedCount > 0
   // The pasted storefront code holds the badges as they were when it was generated
   const currentHash = useMemo(() => setupHash(badgesById, store.style, store.customColors), [badgesById, store.style, store.customColors])
+  // Each product's variant ids, for the storefront code (some themes show variant pictures)
+  const variantsById = useMemo(() => {
+    const out: Record<string, string[]> = {}
+    for (const p of products) if (p.variantIds && p.variantIds.length) out[p.id] = p.variantIds
+    return out
+  }, [products])
   // Custom badges used on any product, offered in the editor for reuse
   const customBadges = useMemo(() => {
     const out: string[] = []
@@ -897,6 +903,7 @@ export default function App() {
           colors={store.customColors}
           style={store.style}
           setup={NO_SETUP}
+          variants={variantsById}
           onCopied={markPublished}
           onClose={() => setPublishing(false)}
         />
