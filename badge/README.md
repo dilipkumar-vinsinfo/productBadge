@@ -71,11 +71,16 @@ that the code reads one by one (`import.meta.env.VITE_…`) end up in the zip; n
   (stores approved earlier are asked to connect once more). Override the name with `VITE_ZOHO_ITEM_BADGE_FIELD`.
   On load the badges are read from the product list; if Zoho's list leaves custom fields out, each product is read
   on its own (slower for large catalogs).
-- **Settings on one product:** custom badges, colours, style and change/publish times are saved in the same field
-  of the "settings product" (the product with the lowest id), as `{"b":[badges],"s":{settings}}`. On load the newest
-  settings found on any product win, so deleting that product doesn't lose them (another product takes over on the
-  next save). No custom module is used.
-  Badges of ids that match no product (deleted products) are dropped on load and saved with the next change.
+- **Badges Collection:** every badged product is also in one manual collection, so loading reads only those products.
+  It is recognised by its id (remembered in the browser). Where the id isn't known it is looked up by name and used only
+  if its description says it is managed by BadgeCraft, it is empty, or its products carry the badge field's text. A
+  merchant's own collection of the same name is never touched ("BadgeCraft Badges Collection" is made instead).
+- **Settings on one product:** the style and last publish are saved in the same field of one badged product, as
+  `{"b":[badges],"s":{settings}}`. When the last badge is removed that product keeps the settings and stays in the
+  collection without badges. No backend or custom module is used.
+- **Before saving**, changed products are read again (up to 40; larger edits compare the collection), and nothing is
+  written if another admin changed them: the admin reloads or chooses to save over them.
+- Deleted products leave the collection on a later save, once Zoho confirms they no longer exist (5 per save).
 - **Up to 3 badges per product.** On the storefront (and in the widget) one badge shows, plus a
   `+n` chip that opens the rest. Same layout on phones and desktop; bottom corners open upwards.
 - **Badge style:** the theme's own font by default, or one of 11 Google fonts; weight, size
@@ -87,6 +92,20 @@ that the code reads one by one (`import.meta.env.VITE_…`) end up in the zip; n
 
 `widget-ui/dev/storefront-test.html` (dev server only, not in the zip) imitates a product grid and
 runs the generated code: `/dev/storefront-test.html?pos=top-right` (or top-left, bottom-left, bottom-right).
+
+### How the storefront code finds products
+
+Checked on 15 Zoho demo themes. In this order:
+
+1. The picture's address: `/product-images/<product id>-…` or `/variant-images/<variant id>-…` (mapped to its product),
+   from `currentSrc`, `src`, `data-src`, `srcset`, `data-srcset` and the `<source>`s of its `<picture>`.
+2. Otherwise the nearest element with `data-zs-product-id`, `data-zc-product-id` or `data-product-id`.
+
+Pictures under 70px (thumbnails, cart rows) get no badges, and of several pictures of one product in the same card or
+gallery only the most visible one does. The page is searched once at load; after that only the parts that change are
+looked at (added or replaced pictures, class/style changes, finished animations, carousel scrolling, clicks). There is
+no timer. Running the code again first removes the earlier run (`window.__badgecraft.destroy()`). All classes and
+attributes start with `badgecraft-`.
 
 ## Develop
 
@@ -119,6 +138,8 @@ After changing the callback page, zip it again (PowerShell) and upload it in Cat
 | `widget-ui/src/auth.js` | Connect (code exchange), saved approval, access-token renewal |
 | `widget-ui/src/shared.js` | The store's approval in Zoho's extension data store, shared by every device |
 | `widget-ui/src/storage.ts` | Badges and settings in the products' item custom field (read, write, settings product) |
+| `widget-ui/src/errors.js` | Sorts errors into kinds (network, permission, rate limit, …) and says which can be retried |
+| `widget-ui/src/components/Dialog.tsx` | Dialog used by every pop-over screen: focus, Tab, Escape |
 | `widget-ui/src/products.js` | Products API, all pages; image helpers |
 | `widget-ui/src/badges.ts` | Preset badges, colours, fonts, bulk edits |
 | `widget-ui/src/storefrontSnippet.ts` | The code pasted into the store's Header Code |

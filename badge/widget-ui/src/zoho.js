@@ -8,8 +8,9 @@ let initPromise = null
 
 // An error that remembers which step failed and Zoho's raw answer, for the "Technical details" panel
 export class ZohoError extends Error {
-  constructor(step, message, raw) {
+  constructor(step, message, raw, kind) {
     super(message)
+    this.kind = kind // see errors.js; undefined = worked out from the message
     this.step = step
     this.raw = raw
   }
@@ -86,8 +87,11 @@ function readResponse(res) {
 const CALLS_PER_MINUTE = 90 // all calls together, under Zoho's 100
 const BACKGROUND_PER_MINUTE = 78 // badge reading; the other 12 are kept free for the product list, saves and tokens
 const MINUTE_MS = 60000
-const THROTTLE_PAUSE_MS = 20000 // after Zoho says "too many": wait, then try again (its minute keeps rolling)
-const THROTTLE_RETRIES = 4
+// After Zoho says "too many": every tab waits, a little longer each time it is refused again (its minute keeps rolling)
+const THROTTLE_PAUSES_MS = [10000, 20000, 40000, 60000]
+// Temporary failures (no answer, gateway errors): tried again after about 1, 2 and 4 seconds
+const TEMPORARY_PAUSES_MS = [1000, 2000, 4000]
+const TEMPORARY_STATUS = [502, 503, 504]
 const CALLS_KEY = 'product-badge:zoho-calls'
 
 let memory = { s: [], b: [], p: 0 } // used when localStorage isn't available
@@ -122,33 +126,69 @@ function writeCalls(data) {
   }
 }
 
+/**
+ * Reads and updates the shared count as one step, so two tabs can't both take the last free place. Uses the browser's
+ * Web Locks (shared by every tab of the widget); where they aren't available the count is still shared, just not locked.
+ */
+async function withCount(fn) {
+  const locks = typeof navigator !== 'undefined' && navigator.locks
+  if (locks) {
+    let ran = false
+    try {
+      return await locks.request(CALLS_KEY, async () => {
+        ran = true
+        return fn()
+      })
+    } catch (err) {
+      if (ran) throw err // fn itself failed; otherwise locks are blocked in this frame
+    }
+  }
+  return fn()
+}
+
 /** Waits until this call fits in the minute; background calls also stay within their own share */
 async function takeTurn(background) {
   let waited = false
   for (;;) {
-    const now = Date.now()
-    const calls = readCalls()
-    const allFull = calls.s.length >= CALLS_PER_MINUTE ? calls.s[calls.s.length - CALLS_PER_MINUTE] + MINUTE_MS - now : 0
-    const shareFull = background && calls.b.length >= BACKGROUND_PER_MINUTE ? calls.b[calls.b.length - BACKGROUND_PER_MINUTE] + MINUTE_MS - now : 0
-    const refused = calls.p - now
-    const wait = Math.max(refused, allFull, shareFull)
+    const { wait, byZoho } = await withCount(() => tryTurn(background))
     if (wait <= 0) {
-      calls.s.push(now)
-      if (background) calls.b.push(now)
-      writeCalls(calls)
       if (waited && waitListener) waitListener(0)
       return
     }
     waited = true
-    if (waitListener) waitListener(Math.ceil(wait / 1000), refused > 0 && refused >= Math.max(allFull, shareFull) ? 'zoho' : 'pace')
+    if (waitListener) waitListener(Math.ceil(wait / 1000), byZoho ? 'zoho' : 'pace')
     await sleep(Math.min(wait, 1000))
   }
 }
 
-function pauseAfterRefusal() {
+/** Counts this call when there is room now ({ wait: 0 }), or says how long until there is */
+function tryTurn(background) {
+  const now = Date.now()
   const calls = readCalls()
-  calls.p = Math.max(calls.p, Date.now() + THROTTLE_PAUSE_MS)
-  writeCalls(calls)
+  const allFull = calls.s.length >= CALLS_PER_MINUTE ? calls.s[calls.s.length - CALLS_PER_MINUTE] + MINUTE_MS - now : 0
+  const shareFull = background && calls.b.length >= BACKGROUND_PER_MINUTE ? calls.b[calls.b.length - BACKGROUND_PER_MINUTE] + MINUTE_MS - now : 0
+  const refused = calls.p - now
+  const wait = Math.max(refused, allFull, shareFull)
+  if (wait <= 0) {
+    calls.s.push(now)
+    if (background) calls.b.push(now)
+    writeCalls(calls)
+    return { wait: 0, byZoho: false }
+  }
+  return { wait, byZoho: refused > 0 && refused >= Math.max(allFull, shareFull) }
+}
+
+function pauseAfterRefusal(ms) {
+  return withCount(() => {
+    const calls = readCalls()
+    calls.p = Math.max(calls.p, Date.now() + ms)
+    writeCalls(calls)
+  })
+}
+
+/** The plan's daily allowance is used up: waiting a few seconds doesn't help, so it isn't retried */
+function isDailyLimit(body) {
+  return /per day|daily|24 hours/i.test(String((body && (body.message || body.errorMessage)) || ''))
 }
 
 function isThrottled(status, body) {
@@ -162,9 +202,17 @@ function isThrottled(status, body) {
 // No connection is used: the caller passes its own headers (e.g. Authorization).
 // The target domain must be listed in plugin-manifest.json -> whiteListedDomains.
 // `background: true` for work that may wait (reading badges); everything else goes first.
+// Tried again by itself: calls Zoho refused as too many, and temporary failures (no answer, 502/503/504) of calls that
+// can safely be sent twice (GET, PUT and DELETE; a POST could create something twice). Every other error is final.
 export async function zohoRequest(options, step, { background = false } = {}) {
   await initZoho()
-  for (let attempt = 0; ; attempt++) {
+  const repeatable = options.method !== 'POST'
+  let refusals = 0
+  let failures = 0
+  const canRetry = () => repeatable && failures < TEMPORARY_PAUSES_MS.length
+  // The wait varies a little, so tabs that failed together don't all come back together
+  const backOff = () => sleep(TEMPORARY_PAUSES_MS[failures++] * (0.8 + Math.random() * 0.4))
+  for (;;) {
     await takeTurn(background)
     let res
     try {
@@ -175,20 +223,37 @@ export async function zohoRequest(options, step, { background = false } = {}) {
       )
     } catch (err) {
       const text = JSON.stringify(err || '')
-      const message = /whitelist|domain/i.test(text)
+      const blocked = /whitelist|domain/i.test(text)
+      // Refused with a status of its own (e.g. 400): final. No answer for 30 seconds: one more try, not three
+      const status = Number(err && (err.status_code || err.status || (err.data && err.data.status_code))) || 0
+      const temporary = !blocked && (!status || TEMPORARY_STATUS.includes(status))
+      const timedOut = /did not answer/.test(String(err && err.message))
+      if (temporary && canRetry() && !(timedOut && failures > 0)) {
+        await backOff()
+        continue
+      }
+      const message = blocked
         ? `Zoho blocked the request to ${new URL(options.url).origin}. Add it to whiteListedDomains in plugin-manifest.json.`
         : (err && err.message) || 'Zoho could not make the request.'
-      throw new ZohoError(step, message, err)
+      throw new ZohoError(step, message, err, blocked ? 'setup' : 'network')
     }
     const answer = { ...readResponse(res), raw: res }
+    if (TEMPORARY_STATUS.includes(answer.status) && canRetry()) {
+      await backOff()
+      continue
+    }
     if (!isThrottled(answer.status, answer.body)) return answer
-    if (attempt >= THROTTLE_RETRIES) {
+    if (isDailyLimit(answer.body)) {
+      throw new ZohoError(step, "This store has used up Zoho's API calls for today. Try again after the daily limit resets.", res, 'rate-limit')
+    }
+    if (refusals >= THROTTLE_PAUSES_MS.length) {
       throw new ZohoError(
         step,
         'Zoho is holding back calls from this store for a short while (too many in a minute). Wait a minute or two, then click Retry.',
         res,
+        'rate-limit',
       )
     }
-    pauseAfterRefusal()
+    await pauseAfterRefusal(THROTTLE_PAUSES_MS[refusals++])
   }
 }

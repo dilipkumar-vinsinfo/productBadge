@@ -70,7 +70,7 @@ export function buildStorefrontSnippet(
   const font = fontOption(style.font)
   // Only a chosen Google font is loaded; the store font needs nothing (it inherits the theme's font)
   const fontUrl = font.google ? `https://fonts.googleapis.com/css2?family=${font.google}&display=swap` : ''
-  const fontLink = fontUrl ? `<link rel="stylesheet" href="${fontUrl}" data-pb-font>\n` : ''
+  const fontLink = fontUrl ? `<link rel="stylesheet" href="${fontUrl}" data-badgecraft-font>\n` : ''
   // Corner: v is the edge the badges hang from (top/bottom), h the side (left/right)
   const [v, h] = style.position.split('-') as ['top' | 'bottom', 'left' | 'right']
   const otherV = v === 'top' ? 'bottom' : 'top'
@@ -78,41 +78,45 @@ export function buildStorefrontSnippet(
   const align = h === 'right' ? 'flex-end' : 'flex-start'
   const gridAlign = h === 'right' ? 'end' : 'start'
   const colorRules = Object.entries(BADGE_COLORS)
-    .map(([name, color]) => `  .pb-badges .pb-badge[data-badge="${name}"] { background: ${color}; }`)
+    .map(([name, color]) => `  .badgecraft-badges .badgecraft-badge[data-badge="${name}"] { background: ${color}; }`)
     .join('\n')
 
   return `${SNIPPET_START} BadgeCraft extension: storefront badges (generated ${stamp} UTC). Managed by the extension: publish from the widget instead of editing. To remove the badges, delete everything from this line down to PRODUCT-BADGE:END. -->
 ${fontLink}<style>
   /* Font: ${font.label}, ${FONT_WEIGHTS.find((w) => w.value === style.weight)?.label} (${style.weight}), ${style.size}px. Spacing is in em so it scales with the size. */
-  .pb-host { position: relative !important; }
-  [data-zc-theme-product-card] picture.pb-host {
+  .badgecraft-host { position: relative !important; }
+  [data-zc-theme-product-card] picture.badgecraft-host {
     display: block !important;
     width: 100% !important;
     height: 100% !important;
   }
   /* Corner: ${style.position} */
-  .pb-badges { position: absolute; ${v}: 8px; ${h}: 8px; ${otherV}: auto; ${otherH}: auto; z-index: 20; display: flex; flex-direction: column; align-items: ${align}; gap: ${gap}px; pointer-events: none; font-size: ${style.size}px !important; }
+  .badgecraft-badges { position: absolute; ${v}: 8px; ${h}: 8px; ${otherV}: auto; ${otherH}: auto; z-index: 20; display: flex; flex-direction: column; align-items: ${align}; gap: ${gap}px; pointer-events: none; font-size: ${style.size}px !important; }
   /* !important and the doubled class so the theme's own span/font rules can't override the chosen style */
-  .pb-badges .pb-badge.pb-badge { font-family: ${font.family} !important; font-size: 1em !important; font-weight: ${style.weight} !important; font-style: normal !important; text-transform: none !important; line-height: ${lineHeight}px !important; height: ${lineHeight + padY * 2}px !important; box-sizing: border-box !important; margin: 0 !important; letter-spacing: ${letterSpacingFor(style.weight)} !important; color: #fff; background: ${CUSTOM_BADGE_COLOR}; padding: ${padY}px ${padX}px !important; border-radius: .36em; box-shadow: 0 1px 2px rgba(0,0,0,.2); white-space: nowrap; max-width: 13em; overflow: hidden; text-overflow: ellipsis; }
+  .badgecraft-badges .badgecraft-badge.badgecraft-badge { font-family: ${font.family} !important; font-size: 1em !important; font-weight: ${style.weight} !important; font-style: normal !important; text-transform: none !important; line-height: ${lineHeight}px !important; height: ${lineHeight + padY * 2}px !important; box-sizing: border-box !important; margin: 0 !important; letter-spacing: ${letterSpacingFor(style.weight)} !important; color: #fff; background: ${CUSTOM_BADGE_COLOR}; padding: ${padY}px ${padX}px !important; border-radius: .36em; box-shadow: 0 1px 2px rgba(0,0,0,.2); white-space: nowrap; max-width: 13em; overflow: hidden; text-overflow: ellipsis; }
 ${colorRules}
   /* Show ${VISIBLE_BADGES} badge and a "+N" chip, so the badges don't cover the product image; clicking it shows the rest */
-  .pb-badges .pb-badge.pb-more.pb-more { display: inline-block; pointer-events: auto; cursor: pointer; margin: 0; border: 0; min-width: 0; min-height: 0; background: rgba(17,24,39,.85); color: #fff; -webkit-appearance: none; appearance: none; }
-  .pb-badges:not(.pb-open) > span.pb-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { display: none !important; }
+  .badgecraft-badges .badgecraft-badge.badgecraft-more.badgecraft-more { display: inline-block; pointer-events: auto; cursor: pointer; margin: 0; border: 0; min-width: 0; min-height: 0; background: rgba(17,24,39,.85); color: #fff; -webkit-appearance: none; appearance: none; }
+  .badgecraft-badges:not(.badgecraft-open) > span.badgecraft-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { display: none !important; }
   /* Same on phones and desktop: the first badge and the chip side by side, the other badges open in a column below */
-  .pb-badges.pb-has-more { display: grid; grid-template-columns: auto auto; justify-content: ${gridAlign}; justify-items: ${gridAlign}; align-items: center; gap: ${gap}px; }
-  .pb-badges.pb-has-more > span.pb-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { grid-column: 1 / -1; }
+  .badgecraft-badges.badgecraft-has-more { display: grid; grid-template-columns: auto auto; justify-content: ${gridAlign}; justify-items: ${gridAlign}; align-items: center; gap: ${gap}px; }
+  .badgecraft-badges.badgecraft-has-more > span.badgecraft-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { grid-column: 1 / -1; }
   /* The first badge, then the "+n" chip after it (every corner) */
-  .pb-badges.pb-has-more > .pb-more { order: 1; }
+  .badgecraft-badges.badgecraft-has-more > .badgecraft-more { order: 1; }
   /* The other badges open ${v === 'top' ? 'below the first one (top corner)' : 'above the first one, so they stay on the image (bottom corner)'} */
-  .pb-badges.pb-has-more > span.pb-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { order: ${v === 'top' ? 2 : -1}; }
+  .badgecraft-badges.badgecraft-has-more > span.badgecraft-badge:nth-of-type(n+${VISIBLE_BADGES + 1}) { order: ${v === 'top' ? 2 : -1}; }
   @media (max-width: 767px) {
     /* Phones: the same layout, a little closer to the edge and narrower so it fits small cards */
-    .pb-badges { ${v}: 6px; ${h}: 6px; }
-    .pb-badges .pb-badge.pb-badge { max-width: 9em; }
+    .badgecraft-badges { ${v}: 6px; ${h}: 6px; }
+    .badgecraft-badges .badgecraft-badge.badgecraft-badge { max-width: 9em; }
   }
 </style>
 <script>
 (function () {
+  'use strict';
+  // The code is on the page twice (pasted twice, or run again by the theme): the earlier run is stopped and cleaned up
+  if (window.__badgecraft && window.__badgecraft.destroy) window.__badgecraft.destroy();
+
   var BADGES = ${data};
   var COLORS = ${colorData};
   var VARIANTS = ${variantData};
@@ -122,11 +126,11 @@ ${colorRules}
   var GAP = ${gap};
 
   // Loads the chosen Google font from here too, in case the store drops the <link> tag above
-  if (FONT_URL && !document.querySelector('link[data-pb-font]')) {
+  if (FONT_URL && !document.querySelector('link[data-badgecraft-font]')) {
     var link = document.createElement('link');
     link.rel = 'stylesheet';
     link.href = FONT_URL;
-    link.setAttribute('data-pb-font', '');
+    link.setAttribute('data-badgecraft-font', '');
     document.head.appendChild(link);
   }
 
@@ -213,17 +217,34 @@ ${colorRules}
     return w > 0 && h > 0 ? w * h : 0;
   }
 
-  // Every place a badged product's picture is shown: one entry per frame
-  function findTargets() {
-    var groups = new Map(); // "modal|id" -> pictures
-    document.querySelectorAll('img').forEach(function (img) {
-      if (img.closest('.pb-badges')) return;
+  // Pictures of badged products found so far, with their product id. Kept up to date from what changes on the page,
+  // so the whole page is searched only when it first loads
+  var pictures = new Map(); // img -> id
+
+  // Looks at the pictures in one part of the page; adds the products whose badges may need drawing to ids
+  function scan(root, ids) {
+    if (root.nodeType !== 1 || !root.isConnected) return;
+    var list = root.tagName === 'IMG' ? [root] : root.querySelectorAll('img');
+    for (var i = 0; i < list.length; i++) {
+      var img = list[i];
+      if (img.closest('.badgecraft-badges')) continue;
+      var before = pictures.get(img);
       var id = idOf(img);
-      if (!id || !Array.isArray(BADGES[id])) return;
+      if (!id || !Array.isArray(BADGES[id])) id = '';
+      if (before) ids.add(before); // it may show another product now
+      if (id) { ids.add(id); pictures.set(img, id); } else if (before) pictures.delete(img);
+    }
+  }
+
+  // Every place the pictures of these products are shown: one entry per frame
+  function findTargets(ids) {
+    var groups = new Map(); // "modal|id" -> pictures
+    pictures.forEach(function (id, img) {
+      if (!ids.has(id) || !img.isConnected) return;
       var r = img.getBoundingClientRect();
       if (r.width < MIN_SIDE || r.height < MIN_SIDE || !rendered(img)) return;
       var modal = img.closest(MODALS);
-      var key = id + '|' + (modal ? modal.__pbKey || (modal.__pbKey = Math.random().toString(36).slice(2)) : 'page');
+      var key = id + '|' + (modal ? modal.__badgecraftKey || (modal.__badgecraftKey = Math.random().toString(36).slice(2)) : 'page');
       if (!groups.has(key)) groups.set(key, { id: id, modal: modal, items: [] });
       groups.get(key).items.push({ img: img, r: r, area: r.width * r.height, shown: shownArea(img, r) });
     });
@@ -231,7 +252,9 @@ ${colorRules}
     groups.forEach(function (g) {
       // Most visible first (the current carousel slide, the main picture before thumbnails); ties keep page order,
       // so in a grid gallery the first picture wins
-      g.items.sort(function (a, b) { return b.shown - a.shown || b.area - a.area; });
+      g.items.sort(function (a, b) { 
+        return b.shown - a.shown || b.area - a.area || (a.img.compareDocumentPosition(b.img) & 4 ? -1 : 1);
+      });
       var chosen = [];
       g.items.forEach(function (it) {
         for (var i = 0; i < chosen.length; i++) {
@@ -250,19 +273,45 @@ ${colorRules}
     return targets;
   }
 
+  // Moves one of the theme's labels down with the CSS translate property, on top of any translate the theme gives it.
+  // The theme's own inline value is kept and given back exactly. A label can't be moved by a wrapper or a class of
+  // ours: wrapping changes the theme's structure (its CSS and scripts stop matching), and the distance differs per label.
+  function moveLabel(el, down) {
+    var own = getComputedStyle(el).translate;
+    var parts = !own || own === 'none' ? ['0px', '0px'] : own.split(' ');
+    if (own && own.indexOf('(') >= 0) return null; // already a calculation: left alone
+    var kept = { el: el, value: el.style.getPropertyValue('translate'), priority: el.style.getPropertyPriority('translate') };
+    el.style.setProperty('translate', parts[0] + ' calc(' + (parts[1] || '0px') + ' + ' + down + 'px)', 'important');
+    kept.set = el.style.getPropertyValue('translate');
+    return kept;
+  }
+
+  function restoreLabels(box) {
+    (box.__badgecraftMoved || []).forEach(function (kept) {
+      // Changed by the theme since: its newer value stays
+      if (kept.el.style.getPropertyValue('translate') !== kept.set) return;
+      if (kept.value) kept.el.style.setProperty('translate', kept.value, kept.priority);
+      else kept.el.style.removeProperty('translate');
+      if (!kept.el.getAttribute('style')) kept.el.removeAttribute('style');
+    });
+    box.__badgecraftMoved = [];
+  }
+
   function removeBox(box) {
-    (box.__pbMoved || []).forEach(function (el) { el.style.translate = ''; });
+    var host = box.parentElement;
+    restoreLabels(box);
     box.remove();
+    if (host && !host.querySelector(':scope > .badgecraft-badges')) host.classList.remove('badgecraft-host');
   }
 
   function draw(host, id, list, img) {
-    if (getComputedStyle(host).position === 'static') host.classList.add('pb-host');
+    if (getComputedStyle(host).position === 'static') host.classList.add('badgecraft-host');
     var box = document.createElement('div');
-    box.className = 'pb-badges';
+    box.className = 'badgecraft-badges';
     var shown = list.slice(0, ${MAX_BADGES_PER_PRODUCT});
     shown.forEach(function (b) {
       var span = document.createElement('span');
-      span.className = 'pb-badge';
+      span.className = 'badgecraft-badge';
       var key = String(b).toLowerCase();
       span.setAttribute('data-badge', key);
       // Custom badge colours (presets are styled by the CSS rules above)
@@ -273,10 +322,10 @@ ${colorRules}
     // "+N" chip after the first badge; the CSS above places it and hides the rest until it's clicked
     var extra = shown.length - ${VISIBLE_BADGES};
     if (extra > 0) {
-      box.classList.add('pb-has-more');
+      box.classList.add('badgecraft-has-more');
       var more = document.createElement('button');
       more.type = 'button';
-      more.className = 'pb-badge pb-more';
+      more.className = 'badgecraft-badge badgecraft-more';
       var label = '+' + extra;
       more.textContent = label;
       more.setAttribute('aria-expanded', 'false');
@@ -285,12 +334,13 @@ ${colorRules}
         // The card is usually a link to the product: don't open it
         e.preventDefault();
         e.stopPropagation();
-        var open = box.classList.toggle('pb-open');
+        var open = box.classList.toggle('badgecraft-open');
         more.textContent = open ? '\\u2212' : label;
         more.setAttribute('aria-expanded', String(open));
         more.setAttribute('aria-label', open ? 'Show fewer badges' : 'Show ' + extra + ' more badge' + (extra > 1 ? 's' : ''));
         // The box got taller or shorter: move the theme's Sale label to match
         makeRoom(box);
+        ignoreOwnChanges();
       }
       // Keep focus (and any scroll the browser would do to it) away from the card
       more.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); });
@@ -313,10 +363,10 @@ ${colorRules}
     // The card around the frame, where the theme's own labels (Sale etc.) are looked for
     var card = host;
     for (var k = 0; k < 3 && card.parentElement && card.parentElement !== document.body; k++) card = card.parentElement;
-    box.__pbCard = card;
-    box.__pbImg = img;
-    box.__pbId = id;
-    box.setAttribute('data-pb-id', id);
+    box.__badgecraftCard = card;
+    box.__badgecraftImg = img;
+    box.__badgecraftId = id;
+    box.setAttribute('data-badgecraft-id', id);
     host.appendChild(box);
     makeRoom(box);
   }
@@ -374,7 +424,7 @@ ${colorRules}
   }
 
   // Keeps our badges on top and the theme's label (Sale etc.) just below them, in the same corner.
-  // Uses the CSS translate property, so the theme's own top/left/transform values stay untouched.
+  // Uses the CSS translate property, so the theme's own top/left/transform values stay untouched (see moveLabel).
   // Where the picture's pixels really are: with object-fit contain the picture is letterboxed inside its box
   function pictureRect(img) {
     var r = img.getBoundingClientRect();
@@ -390,7 +440,7 @@ ${colorRules}
 
   // Puts the badges in the chosen corner of the visible picture (not of a wider frame around it)
   function placeBox(box, host) {
-    var img = box.__pbImg;
+    var img = box.__badgecraftImg;
     box.style[VERTICAL] = '';
     box.style[HORIZONTAL] = '';
     if (!img || !img.isConnected || !host.contains(img)) return;
@@ -403,13 +453,12 @@ ${colorRules}
   }
 
   function makeRoom(box) {
-    var host = box.parentElement, card = box.__pbCard;
+    var host = box.parentElement, card = box.__badgecraftCard;
     if (!host || !card) return;
     placeBox(box, host);
     // Measure from the original places
     box.style.translate = '';
-    (box.__pbMoved || []).forEach(function (el) { el.style.translate = ''; });
-    box.__pbMoved = [];
+    restoreLabels(box);
     var b = box.getBoundingClientRect();
     if (!b.width) return;
     // Step past the theme's icons in this corner (below them in a top corner, above them in a bottom one)
@@ -430,8 +479,8 @@ ${colorRules}
       // Badges stay in the corner; the labels move down below them
       var down = Math.ceil(b.bottom + GAP - top);
       if (down > 0) labels.forEach(function (f) {
-        f.el.style.translate = '0 ' + down + 'px';
-        box.__pbMoved.push(f.el);
+        var kept = moveLabel(f.el, down);
+        if (kept) box.__badgecraftMoved.push(kept);
       });
     } else {
       // Bottom corners: the labels keep their place at the edge; the badges rise above them
@@ -441,62 +490,156 @@ ${colorRules}
     }
   }
 
-  var observer, busy = false;
-  function process() {
-    busy = true;
-    try {
-      var targets = findTargets();
-      var wanted = new Map();
-      targets.forEach(function (t) { wanted.set(t.frame, t.id); });
-      // Remove badges whose frame is gone, shows another product now, or lost its badges
-      document.querySelectorAll('.pb-badges[data-pb-id]').forEach(function (box) {
-        if (!box.isConnected || wanted.get(box.parentElement) !== box.__pbId) removeBox(box);
-      });
-      targets.forEach(function (t) {
-        var existing = t.frame.querySelector(':scope > .pb-badges');
-        if (existing) { existing.__pbImg = t.img; return; } // already drawn
-        draw(t.frame, t.id, BADGES[t.id], t.img);
-      });
-      document.querySelectorAll('.pb-badges').forEach(makeRoom);
-    } finally {
-      // Our own changes (badges added, pb-host class) must not start another round
-      if (observer) observer.takeRecords();
-      busy = false;
-    }
+  // ---------- Keeping up with the page ----------
+  // Only the products whose part of the page changed are looked at again. Nothing runs while nothing happens.
+
+  var observer = null, stopped = false;
+  var stop = new AbortController(); // ends every event listener at once
+  var timers = {};
+
+  // Our own changes (badges added, labels moved) must not start another round
+  function ignoreOwnChanges() { if (observer) observer.takeRecords(); }
+
+  // Redraws the badges of these products (all known ones when ids is left out)
+  function refresh(ids) {
+    if (stopped) return;
+    pictures.forEach(function (id, img) {
+      if (img.isConnected) return;
+      pictures.delete(img);
+      if (ids) ids.add(id);
+    });
+    if (!ids) { ids = new Set(); pictures.forEach(function (id) { ids.add(id); }); }
+    var targets = findTargets(ids);
+    var wanted = new Map();
+    targets.forEach(function (t) { wanted.set(t.frame, t.id); });
+    // Remove badges whose frame shows another product now, or that moved to another picture of the gallery
+    var drawn = new Set();
+    document.querySelectorAll('.badgecraft-badges[data-badgecraft-id]').forEach(function (box) {
+      var id = box.getAttribute('data-badgecraft-id');
+      // A box without our data was copied by the theme (cloned carousel slides): replaced by a working one
+      if (!box.__badgecraftId || (ids.has(id) && wanted.get(box.parentElement) !== id)) removeBox(box);
+      else if (ids.has(id)) drawn.add(box);
+    });
+    targets.forEach(function (t) {
+      var existing = t.frame.querySelector(':scope > .badgecraft-badges');
+      if (existing && existing.__badgecraftId === t.id) { existing.__badgecraftImg = t.img; return; }
+      if (existing) { drawn.delete(existing); removeBox(existing); }
+      draw(t.frame, t.id, BADGES[t.id], t.img);
+    });
+    drawn.forEach(makeRoom);
+    ignoreOwnChanges();
   }
 
-  var timer = null;
-  function soon() {
-    if (timer) return;
-    timer = setTimeout(function () { timer = null; process(); }, 80);
+  var added = new Set(), touched = new Set();
+
+  // Handles what changed since the last time, in one go
+  function flush() {
+    timers.soon = timers.later = 0;
+    var ids = new Set();
+    added.forEach(function (el) { scan(el, ids); });
+    touched.forEach(function (el) {
+      if (!el.isConnected) return;
+      pictures.forEach(function (id, img) { if (!ids.has(id) && el.contains(img)) ids.add(id); });
+      // A change next to the picture, e.g. the theme's label appearing in the card
+      document.querySelectorAll('.badgecraft-badges').forEach(function (box) {
+        if (box.__badgecraftId && box.__badgecraftCard.contains(el)) ids.add(box.__badgecraftId);
+      });
+    });
+    added.clear();
+    touched.clear();
+    var gone = false;
+    pictures.forEach(function (id, img) { if (!img.isConnected) gone = true; });
+    if (ids.size || gone) refresh(ids);
+  }
+
+  // Waits a moment so a burst of changes is handled once. Inline style changes wait longer: some themes animate with them
+  function schedule(slow) {
+    if (stopped || timers.soon) return;
+    if (!slow) { clearTimeout(timers.later); timers.later = 0; timers.soon = setTimeout(flush, 80); }
+    else if (!timers.later) timers.later = setTimeout(flush, 400);
+  }
+
+  function onChanges(changes) {
+    var fast = false, slow = false;
+    changes.forEach(function (c) {
+      var el = c.target;
+      if (el.nodeType !== 1 || el.closest('.badgecraft-badges')) return;
+      if (c.type === 'childList') {
+        c.addedNodes.forEach(function (n) { if (n.nodeType === 1 && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') { added.add(n); fast = true; } });
+        if (c.removedNodes.length) fast = true;
+        if (el !== document.body && el !== document.documentElement) touched.add(el);
+      } else if (c.attributeName === 'style') { touched.add(el); slow = true; }
+      else if (/^(class|hidden|aria-hidden|open)$/.test(c.attributeName)) { touched.add(el); fast = true; }
+      else { added.add(el.tagName === 'SOURCE' && el.parentElement ? el.parentElement : el); fast = true; } // another picture or product
+    });
+    if (fast) schedule(false);
+    else if (slow) schedule(true);
+  }
+
+  function listen(target, type, fn, options) {
+    options = options || {};
+    options.signal = stop.signal;
+    target.addEventListener(type, fn, options);
+  }
+
+  function scanPage() {
+    if (stopped) return;
+    scan(document.documentElement, new Set());
+    refresh();
   }
 
   function start() {
-    document.documentElement.setAttribute('data-badgecraft-build', 'any-theme-1');
-    process();
-    // Grids, galleries and Quick View load or change after the page (filters, infinite scroll, carousels,
-    // swapping the picture to another product)
-    observer = new MutationObserver(function (changes) {
-      if (busy) return;
-      for (var i = 0; i < changes.length; i++) {
-        var el = changes[i].target;
-        if (el.nodeType === 1 && el.closest('.pb-badges')) continue;
-        soon();
-        return;
-      }
+    if (stopped) return;
+    document.documentElement.setAttribute('data-badgecraft-build', 'any-theme-2');
+    scanPage();
+    // Grids, galleries and Quick View load or change after the page (filters, infinite scroll, carousels, swapping
+    // the picture to another variant). Watching <html> keeps working if the theme replaces <body>
+    observer = new MutationObserver(onChanges);
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'class', 'style', 'hidden', 'aria-hidden', 'open', 'data-zs-product-id', 'data-zc-product-id', 'data-product-id'] });
+    // Lazy pictures get their size, and sometimes their address, once loaded
+    listen(document, 'load', function (e) {
+      if (e.target && e.target.tagName === 'IMG') { added.add(e.target); schedule(false); }
+    }, { capture: true });
+    // Slides and Quick View that move without changing the page's elements: CSS animations and scrolling carousels
+    ['transitionend', 'animationend', 'scroll'].forEach(function (type) {
+      listen(document, type, function (e) {
+        if (!e.target || e.target.nodeType !== 1 || e.target === document.documentElement || e.target === document.body) return;
+        if (e.target.closest('.badgecraft-badges')) return;
+        touched.add(e.target);
+        schedule(true);
+      }, { capture: true, passive: true });
     });
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ['src', 'srcset', 'data-src', 'class', 'hidden', 'aria-hidden', 'open', 'data-zs-product-id', 'data-zc-product-id', 'data-product-id'] });
-    // Pictures get their size once loaded (lazy loading)
-    document.addEventListener('load', function (e) { if (e.target && e.target.tagName === 'IMG') soon(); }, true);
-    var resizeTimer;
-    window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(process, 200); });
-    window.addEventListener('load', process);
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(process);
-    // Some themes open Quick View or switch gallery slides without any change the observer sees
-    setInterval(process, 2000);
+    // After a click (Quick View, gallery arrows, variant buttons), once the theme has reacted
+    listen(document, 'click', function () {
+      clearTimeout(timers.click);
+      timers.click = setTimeout(function () { refresh(); }, 600);
+    }, { capture: true, passive: true });
+    listen(window, 'resize', function () {
+      clearTimeout(timers.resize);
+      timers.resize = setTimeout(function () { refresh(); }, 200);
+    });
+    if (document.readyState !== 'complete') listen(window, 'load', scanPage);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { refresh(); });
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+
+  // Stops everything and leaves the page as the theme made it
+  function destroy() {
+    if (stopped) return;
+    stopped = true;
+    stop.abort();
+    if (observer) observer.disconnect();
+    observer = null;
+    Object.keys(timers).forEach(function (k) { clearTimeout(timers[k]); });
+    document.querySelectorAll('.badgecraft-badges').forEach(removeBox);
+    pictures.clear();
+    added.clear();
+    touched.clear();
+    if (window.__badgecraft === api) delete window.__badgecraft;
+  }
+
+  var api = window.__badgecraft = { destroy: destroy };
+  if (document.readyState === 'loading') listen(document, 'DOMContentLoaded', start);
   else start();
 })();
 </script>

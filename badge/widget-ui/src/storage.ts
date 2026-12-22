@@ -5,8 +5,12 @@
 // - Every badged product is also in one manual collection, "Badges Collection" (created with the first badge,
 //   left when a product's last badge is removed). The collection is the list of which products have badges, so
 //   loading reads only those products (at most MAX_BADGED_PRODUCTS) instead of every product in the store.
-// - The style and the change/publish times ride on the "settings product": the badged product with the lowest id,
-//   whose field holds {"b":["New"],"s":{s,chg,pub}}. With no badged products there is nothing to keep.
+// - The settings (style, last publish) ride on the "settings product", whose field holds
+//   {"b":["New"],"s":{s,pub,ph,t}}. It is a badged product; when the last badge is removed, that product keeps the
+//   settings and stays in the collection without badges, so they are still found on the next load, on any device.
+//   (Zoho's extension data store isn't used for them: in testing its data didn't reach another browser.)
+// - The collection is recognised by the id remembered in this browser. Elsewhere it is searched by name, and used only
+//   if it is really ours: marked in its description, or holding products that carry our badge field (see isOurs).
 //
 // Zoho Commerce API (https://www.zoho.com/commerce/api/v1/), through ZFAPPS.request with the store's own token:
 //   GET    /collections?search_text=…                       find the collection          (fullaccess.READ)
@@ -20,7 +24,8 @@
 // Every call goes through zohoRequest, which keeps the store under Zoho's 100 calls a minute.
 import { zohoRequest, ZohoError } from './zoho.js'
 import { getAccessToken, NotConnectedError } from './auth.js'
-import { CUSTOM_BADGE_MAX, DEFAULT_STYLE, MAX_BADGED_PRODUCTS, MAX_BADGES_PER_PRODUCT, cleanLabel, isPredefined, normalizeColors, normalizeStyle } from './badges'
+import { kindOfAnswer } from './errors.js'
+import { checkBadgeList, checkLabel, CUSTOM_BADGE_MAX, DEFAULT_STYLE, MAX_BADGED_PRODUCTS, MAX_BADGES_PER_PRODUCT, cleanLabel, isPredefined, normalizeColors, normalizeStyle } from './badges'
 import type { BadgeMap, BadgeStore, CustomColors } from './types'
 
 /** API name of the item-level multi-line field (read as import.meta.env.VITE_… on its own: see README) */
@@ -28,6 +33,11 @@ export const ITEM_BADGE_FIELD: string = import.meta.env.VITE_ZOHO_ITEM_BADGE_FIE
 
 /** Name of the manual collection that holds every badged product */
 export const BADGE_COLLECTION_NAME: string = import.meta.env.VITE_BADGE_COLLECTION_NAME || 'Badges Collection'
+
+/** Used instead when the store already has a collection of its own with that name */
+const OTHER_COLLECTION_NAME = `BadgeCraft ${BADGE_COLLECTION_NAME}`
+/** Written in the description of collections we create; its name marks them as ours */
+const COLLECTION_MARK = 'Products with badges (managed by BadgeCraft)'
 
 export const EMPTY_STORE: BadgeStore = { badges: {}, customTags: [], defaultTags: [], customColors: {}, style: DEFAULT_STYLE }
 
@@ -38,6 +48,8 @@ export interface SyncTimes {
   publishedAt?: string
   /** Fingerprint of the badges and style the storefront code was generated from (see setupHash) */
   publishedHash?: string
+  /** When the style or publish last changed (ms), to pick the newest copy of the settings */
+  settingsAt?: number
 }
 
 type Org = { organization_id: string; api_root_endpoint: string }
@@ -45,6 +57,10 @@ type Org = { organization_id: string; api_root_endpoint: string }
 // Zoho allows 10 calls in progress at once on paid plans (5 on free); the per-minute pace is kept by zohoRequest
 const WRITE_CONCURRENCY = 4
 const READ_CONCURRENCY = 5
+/** Changed products re-read before saving, to catch another admin's edits; larger edits check the collection instead */
+const CONFLICT_CHECK_MAX = 40
+/** Products missing from the product list that are looked up per save, before they are taken out of the collection */
+const STALE_CHECK_MAX = 5
 
 /** Per organization: the text each product's field holds at Zoho (as last read or written) */
 const savedValues = new Map<string, Map<string, string>>()
@@ -54,6 +70,8 @@ const fieldIds = new Map<string, string>()
 const variantsOf = new Map<string, Map<string, string[]>>()
 /** Per organization: the collection's id (null: looked for and not found) */
 const collectionIds = new Map<string, string | null>()
+/** Per organization: the collection's name at Zoho (the merchant may have renamed it) */
+const collectionNames = new Map<string, string>()
 /** Per organization: the products in the collection, as last read or changed */
 const members = new Map<string, Set<string>>()
 /** Per organization: number of the latest load, so an older load that is still running stops */
@@ -62,6 +80,12 @@ const loadRuns = new Map<string, number>()
 const unreadOf = new Map<string, Set<string>>()
 /** Per organization: the read product whose field holds the newest settings */
 const settingsHolder = new Map<string, string>()
+/** Per organization: products missing from the list that still exist in Zoho (e.g. inactive): kept in the collection */
+const keptHidden = new Map<string, Set<string>>()
+/** Per organization: the badge field was seen on a product, with its type when Zoho tells it */
+const fieldSeen = new Map<string, { type: string }>()
+/** Per organization: a value was really read back from the field, so saving into it works */
+const fieldWorks = new Set<string>()
 
 function orgKey(org: Org) {
   return String(org.organization_id)
@@ -83,12 +107,35 @@ function jsonHeaders(org: Org, token: string) {
   ]
 }
 
-// ---------- Settings (kept on the settings product) ----------
+// ---------- The collection's id, remembered in this browser ----------
+
+function collectionKey(org: Org) {
+  return `product-badge:collection:${orgKey(org)}`
+}
+
+function recallCollection(org: Org): string {
+  try {
+    return localStorage.getItem(collectionKey(org)) || ''
+  } catch {
+    return ''
+  }
+}
+
+function rememberCollection(org: Org, id: string) {
+  try {
+    if (id) localStorage.setItem(collectionKey(org), id)
+    else localStorage.removeItem(collectionKey(org))
+  } catch {
+    /* site data blocked: found by name and checked each time */
+  }
+}
+
+// ---------- Settings ----------
 
 // Only the style and the last publish (time + fingerprint of what was published) are saved, so editing badges
 // never rewrites the settings product: whether the storefront is outdated is worked out from the fingerprint.
 function encodeSettings(store: BadgeStore, times: SyncTimes) {
-  return { s: store.style, pub: times.publishedAt, ph: times.publishedHash }
+  return { s: store.style, pub: times.publishedAt, ph: times.publishedHash, t: times.settingsAt }
 }
 
 function decodeSettings(data: any): { store: BadgeStore; times: SyncTimes } {
@@ -98,6 +145,7 @@ function decodeSettings(data: any): { store: BadgeStore; times: SyncTimes } {
       changedAt: typeof data.chg === 'string' ? data.chg : undefined, // saved by earlier builds
       publishedAt: typeof data.pub === 'string' ? data.pub : undefined,
       publishedHash: typeof data.ph === 'string' ? data.ph : undefined,
+      settingsAt: stamp(data) || 1, // saved before times were kept: older than anything saved from now on
     },
   }
 }
@@ -108,9 +156,11 @@ function sameSettings(a: any, b: any): boolean {
   return norm(a) === norm(b)
 }
 
-/** Newest of the two times, for picking the latest settings */
-function stamp(data: any): string {
-  return [data && data.chg, data && data.pub].filter((t) => typeof t === 'string').sort().pop() || ''
+/** When settings last changed (ms). Earlier builds saved only the change and publish times */
+function stamp(data: any): number {
+  if (!data) return 0
+  const times = [Number(data.t), Date.parse(data.chg), Date.parse(data.pub)].filter((t) => Number.isFinite(t))
+  return times.length ? Math.max(...times) : 0
 }
 
 // Lowest product id (ids are long numbers of the same length; shorter = older)
@@ -125,7 +175,6 @@ export function badgedIds(badges: BadgeMap): string[] {
 
 // ---------- Reading the field ----------
 
-/** Only predefined badges, at most MAX_BADGES_PER_PRODUCT, without repeats */
 /** A badge name worth keeping: a preset, or a custom name of at most CUSTOM_BADGE_MAX characters */
 export function validBadge(raw: unknown): string {
   const label = cleanLabel(String(raw ?? ''))
@@ -134,13 +183,19 @@ export function validBadge(raw: unknown): string {
   return label.length <= CUSTOM_BADGE_MAX ? label : ''
 }
 
-function cleanBadges(list: unknown[]): string[] {
+/** Valid badges without repeats, however many were saved */
+function distinctBadges(list: unknown[]): string[] {
   const out: string[] = []
   for (const raw of list) {
     const label = validBadge(raw)
     if (label && !out.some((b) => b.toLowerCase() === label.toLowerCase())) out.push(label)
   }
-  return out.slice(0, MAX_BADGES_PER_PRODUCT)
+  return out
+}
+
+/** The same, cut to MAX_BADGES_PER_PRODUCT (older data can hold more: the first ones are kept) */
+function cleanBadges(list: unknown[]): string[] {
+  return distinctBadges(list).slice(0, MAX_BADGES_PER_PRODUCT)
 }
 
 /** Colours of a product's own custom badges (presets have fixed colours), keyed by the lowercased name */
@@ -159,35 +214,45 @@ function colorsOf(list: string[], colors: CustomColors | undefined): CustomColor
  *   {"b":["New","Eco Friendly"],"c":{"eco friendly":"#16a34a"}}   with custom badges: their colours ride along
  *   {"b":[…],"c":{…},"s":{…}}                           the settings product also holds the style
  */
-function parseValue(value: unknown): { badges: string[]; colors: CustomColors; settings?: any } {
-  if (Array.isArray(value)) return { badges: cleanBadges(value), colors: {} }
+function parseValue(value: unknown): { badges: string[]; colors: CustomColors; settings?: any; overLimit?: boolean } {
+  if (Array.isArray(value)) return { badges: cleanBadges(value), colors: {}, overLimit: distinctBadges(value).length > MAX_BADGES_PER_PRODUCT }
   const text = value == null ? '' : String(value).trim()
   if (!text) return { badges: [], colors: {} }
   try {
     const data = JSON.parse(text)
-    if (Array.isArray(data)) return { badges: cleanBadges(data), colors: {} }
+    if (Array.isArray(data)) return parseValue(data)
     if (data && typeof data === 'object') {
       const badges = Array.isArray(data.b) ? cleanBadges(data.b) : []
       return {
         badges,
         colors: colorsOf(badges, normalizeColors(data.c)),
         settings: data.s && typeof data.s === 'object' ? data.s : undefined,
+        overLimit: Array.isArray(data.b) && distinctBadges(data.b).length > MAX_BADGES_PER_PRODUCT,
       }
     }
   } catch {
     /* not JSON: typed by hand */
   }
-  return { badges: cleanBadges(text.split(',')), colors: {} }
+  return parseValue(text.split(','))
+}
+
+/** Same badges, colours and settings, whatever the wording of the text */
+function sameValue(a: string, b: string): boolean {
+  const x = parseValue(a)
+  const y = parseValue(b)
+  const colors = (c: CustomColors) => JSON.stringify(Object.entries(c).sort())
+  if (x.badges.join('|') !== y.badges.join('|') || colors(x.colors) !== colors(y.colors)) return false
+  return x.settings || y.settings ? Boolean(x.settings && y.settings) && sameSettings(x.settings, y.settings) : true
 }
 
 /** The field in one product or variant object, in whichever shape Zoho answers */
-function readField(source: any): { found: boolean; value?: unknown; id?: string } {
+function readField(source: any): { found: boolean; value?: unknown; id?: string; type?: string } {
   if (!source || typeof source !== 'object') return { found: false }
   if (Array.isArray(source.custom_fields)) {
     const hit = source.custom_fields.find((f: any) => f && (f.api_name === ITEM_BADGE_FIELD || f.placeholder === ITEM_BADGE_FIELD))
     if (hit) {
       const id = hit.customfield_id ?? hit.field_id ?? hit.id
-      return { found: true, value: hit.value, id: id != null ? String(id) : undefined }
+      return { found: true, value: hit.value, id: id != null ? String(id) : undefined, type: String(hit.data_type || hit.field_type || '') }
     }
   }
   if (source.custom_field_hash && typeof source.custom_field_hash === 'object' && ITEM_BADGE_FIELD in source.custom_field_hash) {
@@ -210,6 +275,7 @@ function rawValueOf(org: Org, p: any): string {
     const r = readField(s)
     if (r.id) fieldIds.set(orgKey(org), r.id)
     if (!r.found) continue
+    if (!fieldSeen.get(orgKey(org))?.type) fieldSeen.set(orgKey(org), { type: r.type || '' })
     const text = r.value == null ? '' : typeof r.value === 'string' ? r.value.trim() : JSON.stringify(r.value)
     if (text) return text
     if (empty == null) empty = ''
@@ -234,7 +300,15 @@ function explain(step: string, status: number, body: any, raw: unknown): never {
       "This store's approval doesn't allow everything BadgeCraft needs (saving badges on products and the Badges Collection). Connect again and click Accept.",
     )
   }
-  throw new ZohoError(step, message ? `${message}${code != null ? ` (code ${code})` : ''}` : 'Zoho returned an unexpected answer.', raw)
+  throw Object.assign(
+    new ZohoError(step, message ? `${message}${code != null ? ` (code ${code})` : ''}` : 'Zoho returned an unexpected answer.', raw, kindOfAnswer(status, body)),
+    { status },
+  )
+}
+
+/** The error means "there is no such record" (not a permission, limit or connection problem) */
+function isMissing(err: any): boolean {
+  return Boolean(err) && (err.status === 404 || (err.kind === 'validation' && /not exist|not found|invalid (value|id|url)|deleted/i.test(String(err.message))))
 }
 
 /** GET {api_root_endpoint}/products/{id}: one product with its variants' custom fields */
@@ -248,6 +322,28 @@ async function getProduct(org: Org, token: string, productId: string, background
   if (!body || body.code !== 0) explain(step, status, body, raw)
   return body.product || body.item || body.data || {}
 }
+
+// ---------- The badge field ----------
+
+/** Field types that can't hold the badge text (a text field is needed) */
+const NOT_TEXT = /^(number|decimal|amount|percent|date|date_?time|check_?box|auto_?number|drop_?down|multi_?select|lookup|phone|email|url|attachment|image)$/i
+
+export type FieldState = 'ok' | 'unseen' | 'wrong-type'
+
+/**
+ * Whether the badge field is set up. Zoho gives extensions no way to list a store's custom fields, so it is looked for
+ * on a product. 'unseen' isn't proof that it's missing (Zoho may leave out an empty field), so the first badge saved
+ * in such a store is read back (see writeProduct), and a missing field is reported there instead of "Saved".
+ */
+async function checkField(org: Org, token: string, sampleId: string | undefined): Promise<FieldState> {
+  const key = orgKey(org)
+  if (!fieldSeen.has(key) && sampleId) rawValueOf(org, await getProduct(org, token, sampleId, true))
+  const seen = fieldSeen.get(key)
+  if (!seen) return sampleId ? 'unseen' : 'ok'
+  return NOT_TEXT.test(seen.type) ? 'wrong-type' : 'ok'
+}
+
+export const FIELD_HELP = `It comes with the extension: make sure the latest version is installed in this store, then refresh BadgeCraft. (For the developer: an item field of type Multi-line text with the API name ${ITEM_BADGE_FIELD}, under Developer Portal → Build → Preferences → Items.)`
 
 // ---------- The Badges Collection ----------
 
@@ -276,10 +372,11 @@ function hasMorePage(body: any): boolean {
   return more
 }
 
-const sameName = (c: any) => String(c.name || '').trim().toLowerCase() === BADGE_COLLECTION_NAME.toLowerCase()
+const sameName = (c: any) => [BADGE_COLLECTION_NAME, OTHER_COLLECTION_NAME].some((n) => n.toLowerCase() === String(c.name || '').trim().toLowerCase())
 
-/** The collection's id, or null when the store doesn't have it yet */
-async function findCollection(org: Org, token: string): Promise<string | null> {
+/** Every collection with our name: only candidates, a merchant may have made one of the same name */
+async function collectionsByName(org: Org, token: string): Promise<{ id: string; marked: boolean }[]> {
+  const found = new Map<string, boolean>()
   const step = `Finding the "${BADGE_COLLECTION_NAME}"`
   for (let page = 1; page <= 20; page++) {
     const { status, body, raw } = await zohoRequest(
@@ -297,11 +394,52 @@ async function findCollection(org: Org, token: string): Promise<string | null> {
       step,
     )
     if (!body || body.code !== 0) explain(step, status, body, raw)
-    const hit = collectionsIn(body).find(sameName)
-    if (hit) return String(hit.collection_id)
-    if (!hasMorePage(body)) return null
+    for (const c of collectionsIn(body)) if (sameName(c)) found.set(String(c.collection_id), /badgecraft/i.test(`${c.description || ''} ${c.name}`))
+    if (!hasMorePage(body)) break
   }
-  return null
+  return [...found].map(([id, marked]) => ({ id, marked })).sort((a, b) => Number(b.marked) - Number(a.marked))
+}
+
+/**
+ * A collection found by name is ours when it says so, is empty, or its products carry our badge field's text
+ * (collections made before they were marked). Otherwise it's the merchant's and is never touched.
+ */
+async function isOurs(org: Org, token: string, marked: boolean, products: Set<string>): Promise<boolean> {
+  if (marked) return true
+  const listed = variantsOf.get(orgKey(org))
+  const sample = [...products].filter((id) => !listed || listed.has(id)).slice(0, 5)
+  if (!sample.length) return true
+  for (const id of sample) {
+    const { badges, settings } = parseValue(rawValueOf(org, await getProduct(org, token, id, true)))
+    if (badges.length || settings) return true
+  }
+  return false
+}
+
+/**
+ * Our collection and its products, or null when the store doesn't have it yet. By its remembered id first;
+ * the name is only used to find candidates when no id leads to it.
+ * `taken` says the merchant has a collection with our name, so ours needs another one.
+ */
+async function findCollection(org: Org, token: string): Promise<{ id: string | null; products: Set<string>; taken: boolean }> {
+  const known = recallCollection(org)
+  if (known) {
+    const products = await collectionProducts(org, token, known)
+    if (products) return { id: known, products, taken: false }
+    rememberCollection(org, '') // deleted in Zoho
+  }
+  let taken = false
+  for (const { id, marked } of await collectionsByName(org, token)) {
+    if (id === known) continue
+    const products = await collectionProducts(org, token, id)
+    if (!products) continue
+    if (await isOurs(org, token, marked, products)) {
+      rememberCollection(org, id)
+      return { id, products, taken }
+    }
+    taken = true
+  }
+  return { id: null, products: new Set(), taken }
 }
 
 /** Product ids in the collection (GET /collections/{id}?include_products=true, page by page) */
@@ -323,9 +461,16 @@ async function collectionProducts(org: Org, token: string, collectionId: string)
       },
       step,
     )
-    if (body && body.code !== 0 && status === 404) return null // deleted in Zoho
-    if (!body || body.code !== 0) explain(step, status, body, raw)
+    if (!body || body.code !== 0) {
+      try {
+        explain(step, status, body, raw)
+      } catch (err) {
+        if (isMissing(err)) return null // deleted in Zoho
+        throw err
+      }
+    }
     const c = body.collection || body.data || body
+    if (typeof c.name === 'string' && c.name) collectionNames.set(orgKey(org), c.name)
     const before = ids.size
     const list = Array.isArray(c.products) ? c.products : Array.isArray(body.products) ? body.products : []
     for (const p of list) {
@@ -365,10 +510,11 @@ const isPermission = (status: number, body: any) => {
  * Creates the manual collection: empty first (products are added next); if Zoho wants a manual collection made
  * with its products, with the first products in each id shape. `included` says the products are already in it.
  */
-async function createCollection(org: Org, token: string, productIds: string[]): Promise<{ id: string; included: boolean }> {
+async function createCollection(org: Org, token: string, productIds: string[], name: string): Promise<{ id: string; included: boolean }> {
   const step = `Creating the "${BADGE_COLLECTION_NAME}"`
-  const base = JSON.stringify({ name: BADGE_COLLECTION_NAME, type: 0 }).slice(0, -1) // without the closing }
+  const base = JSON.stringify({ name, type: 0 }).slice(0, -1) // without the closing }
   const bodies: { raw: string; included: boolean; shape?: number }[] = [
+    { raw: JSON.stringify({ name, type: 0, description: COLLECTION_MARK }), included: false },
     { raw: `${base}}`, included: false },
     ...shapeOrder().map((i) => ({ raw: `${base},"product_ids":${ID_SHAPES[i](productIds)}}`, included: true, shape: i })),
   ]
@@ -438,7 +584,7 @@ function addWays(org: Org, token: string, collectionId: string): AddWay[] {
         method: 'PUT',
         url_query: orgQuery(org),
         header: jsonHeaders(org, token),
-        body: { mode: 'raw', raw: `{"name":${JSON.stringify(BADGE_COLLECTION_NAME)},"type":0,"product_ids":${JSON.stringify(all)}}` },
+        body: { mode: 'raw', raw: `{"name":${JSON.stringify(collectionNames.get(orgKey(org)) || BADGE_COLLECTION_NAME)},"type":0,"product_ids":${JSON.stringify(all)}}` },
       }),
     },
   ]
@@ -523,18 +669,42 @@ async function removeFromCollection(org: Org, token: string, collectionId: strin
   explain(step, status, body, raw)
 }
 
+/**
+ * Of the collection's products that aren't in the product list, the ones that no longer exist in Zoho. Products that
+ * still exist (e.g. inactive) or can't be checked now stay in the collection, so their badges aren't lost.
+ */
+async function deletedProducts(org: Org, token: string, ids: string[]): Promise<string[]> {
+  const key = orgKey(org)
+  const kept = keptHidden.get(key) || new Set<string>()
+  keptHidden.set(key, kept)
+  const gone: string[] = []
+  for (const id of ids.filter((x) => !kept.has(x)).slice(0, STALE_CHECK_MAX)) {
+    try {
+      await getProduct(org, token, id)
+      kept.add(id)
+    } catch (err: any) {
+      if (err && err.notConnected) throw err
+      if (isMissing(err)) gone.push(id)
+    }
+  }
+  return gone
+}
+
 /** Brings the collection in line with the badged products: creates it with the first one, adds and removes */
 async function syncCollection(org: Org, token: string, wanted: Set<string>): Promise<void> {
   const key = orgKey(org)
   const current = members.get(key) || new Set<string>()
   members.set(key, current)
   const add = [...wanted].filter((id) => !current.has(id))
-  const remove = [...current].filter((id) => !wanted.has(id))
-  if (!add.length && !remove.length) return
+  const listed = variantsOf.get(key)
+  const extra = [...current].filter((id) => !wanted.has(id))
+  const remove = extra.filter((id) => !listed || listed.has(id))
+  const missing = extra.filter((id) => listed && !listed.has(id))
+  if (!add.length && !extra.length) return
 
   let id = collectionIds.get(key)
   if (id === undefined) {
-    id = await findCollection(org, token)
+    id = (await findCollection(org, token)).id
     collectionIds.set(key, id)
   }
   if (add.length) {
@@ -544,10 +714,14 @@ async function syncCollection(org: Org, token: string, wanted: Set<string>): Pro
       if (!result.exists) id = null // deleted in Zoho meanwhile
     }
     if (!id) {
-      // Never made (or deleted): looked for again by name, then created once
-      id = await findCollection(org, token)
+      // Never made (or deleted): looked for once more (another admin may just have made it), then created
+      const again = await findCollection(org, token)
+      id = again.id
       let included = false
-      if (!id) ({ id, included } = await createCollection(org, token, add))
+      if (!id) {
+        ;({ id, included } = await createCollection(org, token, add, again.taken ? OTHER_COLLECTION_NAME : BADGE_COLLECTION_NAME))
+        rememberCollection(org, id)
+      }
       collectionIds.set(key, id)
       result = included ? { exists: true, added: add, refused: [], log: [] } : await addToCollection(org, token, id, add, [...current])
       if (!result.exists) throw new ZohoError('Badges Collection', `Zoho couldn't find the "${BADGE_COLLECTION_NAME}" it just made.`, result.log)
@@ -569,6 +743,17 @@ async function syncCollection(org: Org, token: string, wanted: Set<string>): Pro
   } else if (remove.length) {
     remove.forEach((p) => current.delete(p)) // no collection: nothing to remove from
   }
+
+  // Deleted products are taken out too. Zoho may refuse ids it no longer knows; that must not fail the admin's save
+  const gone = missing.length && id ? await deletedProducts(org, token, missing) : []
+  if (gone.length && id) {
+    try {
+      await removeFromCollection(org, token, id, gone)
+    } catch (err: any) {
+      if (err && err.notConnected) throw err
+    }
+    gone.forEach((p) => current.delete(p))
+  }
 }
 
 
@@ -584,12 +769,19 @@ export interface LoadOptions {
   onMembers?: (productIds: string[]) => void
 }
 
+/** Things worth telling the admin once everything is read */
+export interface LoadIssues {
+  field: FieldState
+  /** Products whose field holds more than MAX_BADGES_PER_PRODUCT badges (only the first ones are used) */
+  overLimit: number
+}
+
 /**
  * Badges and settings. Reads the Badges Collection to learn which products have badges, then reads only those
  * products' fields, a few at a time and paced under Zoho's per-minute limit (the pages being viewed first).
  * `rawProducts` is the product list, used for each product's variants (needed when saving).
  */
-export async function loadStore(org: Org, rawProducts: any[], options: LoadOptions = {}): Promise<{ store: BadgeStore; times: SyncTimes }> {
+export async function loadStore(org: Org, rawProducts: any[], options: LoadOptions = {}): Promise<{ store: BadgeStore; times: SyncTimes; issues: LoadIssues }> {
   const key = orgKey(org)
   const run = (loadRuns.get(key) || 0) + 1
   loadRuns.set(key, run)
@@ -599,12 +791,14 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
   for (const p of rawProducts) variants.set(String(p.product_id), variantIds(p))
   const saved = new Map<string, string>()
   const badges: BadgeMap = {}
-  const customColors: CustomColors = {}
+  // Colours found per custom badge: colour → products that have it
+  const colorVotes = new Map<string, Map<string, string[]>>()
   let settings: any = null
+  let overLimit = 0
 
   const token = await getAccessToken(org)
-  const collectionId = await findCollection(org, token)
-  const inCollection = (collectionId && (await collectionProducts(org, token, collectionId))) || new Set<string>()
+  variantsOf.set(key, variants)
+  const { id: collectionId, products: inCollection } = await findCollection(org, token)
   // Products deleted from the store can still sit in the collection: only the listed ones are read
   const listed = new Set(variants.keys())
   const toRead = [...inCollection].filter((id) => listed.has(id))
@@ -619,6 +813,7 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
   const unread = new Set(toRead)
   unreadOf.set(key, unread)
   settingsHolder.delete(key)
+  keptHidden.delete(key)
   if (options.onMembers) options.onMembers(toRead)
 
   const queue = [...toRead]
@@ -636,11 +831,17 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
     if (stale()) return
     if (Array.isArray(full.variants) && full.variants.length) variants.set(id, variantIds(full))
     const text = rawValueOf(org, full)
+    if (text) fieldWorks.add(key)
     saved.set(id, text)
     unread.delete(id)
     const parsed = parseValue(text)
     if (parsed.badges.length) badges[id] = parsed.badges
-    Object.assign(customColors, parsed.colors)
+    if (parsed.overLimit) overLimit++
+    for (const [badge, hex] of Object.entries(parsed.colors)) {
+      const votes = colorVotes.get(badge) || new Map<string, string[]>()
+      colorVotes.set(badge, votes)
+      votes.set(hex, [...(votes.get(hex) || []), id])
+    }
     if (parsed.settings && (!settings || stamp(parsed.settings) > stamp(settings))) {
       settings = parsed.settings
       settingsHolder.set(key, id)
@@ -651,8 +852,19 @@ export async function loadStore(org: Org, rawProducts: any[], options: LoadOptio
   })
   if (stale()) throw Object.assign(new ZohoError('Loading', 'A newer load replaced this one.', null), { stale: true })
 
+  // One colour per custom badge. If products disagree (a colour change that was only partly saved), the colour most
+  // products have is used, and the next save writes it on the others
+  const customColors: CustomColors = {}
+  for (const [badge, votes] of colorVotes) {
+    const [first] = [...votes].sort((a, b) => b[1].length - a[1].length || (lowestId([a[1][0], b[1][0]]) === a[1][0] ? -1 : 1))
+    customColors[badge] = first[0]
+  }
+
+  const field = await checkField(org, token, rawProducts.length ? String(rawProducts[0].product_id) : undefined)
+  if (stale()) throw Object.assign(new ZohoError('Loading', 'A newer load replaced this one.', null), { stale: true })
+
   const base = settings ? decodeSettings(settings) : { store: EMPTY_STORE, times: {} }
-  return { store: { ...base.store, badges, customColors }, times: base.times }
+  return { store: { ...base.store, badges, customColors }, times: base.times, issues: { field, overLimit } }
 }
 
 // ---------- Writing the field ----------
@@ -767,8 +979,28 @@ async function putProduct(org: Org, token: string, productId: string, variants: 
   return false
 }
 
-/** Writes one product's field on all its variants: one call when Zoho allows it, else one call per variant (together) */
+/** Saves one product's field. The first badge saved in a store whose field was never seen working is read back */
 async function writeProduct(org: Org, token: string, productId: string, value: string): Promise<void> {
+  await sendProduct(org, token, productId, value)
+  const key = orgKey(org)
+  if (!value || fieldWorks.has(key)) return
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 1500))
+    if (sameValue(rawValueOf(org, await getProduct(org, token, productId)), value)) {
+      fieldWorks.add(key)
+      return
+    }
+  }
+  throw new ZohoError(
+    'Checking the badge field',
+    `Zoho accepted the save but didn't keep the badges, so the badge field is missing or isn't a text field. ${FIELD_HELP}`,
+    { field: ITEM_BADGE_FIELD, seen: fieldSeen.get(key) || null },
+    'setup',
+  )
+}
+
+/** Writes one product's field on all its variants: one call when Zoho allows it, else one call per variant (together) */
+async function sendProduct(org: Org, token: string, productId: string, value: string): Promise<void> {
   const step = 'Saving badges on a product'
   const key = orgKey(org)
   let variants = variantsOf.get(key)?.get(productId) || []
@@ -823,6 +1055,66 @@ function needsWrite(savedText: string, list: string[], colors: CustomColors, isA
   return false
 }
 
+/** Every badge being added is a valid name and no product has too many: the last check before anything is sent */
+function assertValid(work: { id: string }[], store: BadgeStore, saved: Map<string, string>) {
+  for (const { id } of work) {
+    const list = store.badges[id] || []
+    const had = new Set(parseValue(saved.get(id) ?? '').badges.map((b) => b.toLowerCase()))
+    const problem =
+      list.filter((b) => !had.has(b.toLowerCase())).map((b) => checkLabel(b).error).find(Boolean) ||
+      (list.every((b) => had.has(b.toLowerCase())) ? '' : checkBadgeList(list))
+    if (problem) throw new ZohoError('Checking the badges', problem, null, 'validation')
+  }
+}
+
+/**
+ * Products of this save that hold something else in Zoho than when they were loaded: another admin or tab changed them.
+ * Zoho's API has no version check on saving, so the products are read again just before (one call each). Edits of more
+ * than CONFLICT_CHECK_MAX products compare the collection instead (one call), to stay within the calls per minute.
+ * Products that already hold the wanted value (a save whose answer got lost) are marked saved.
+ */
+async function findConflicts(org: Org, token: string, work: { id: string; value: string }[], saved: Map<string, string>): Promise<string[]> {
+  const key = orgKey(org)
+  const known = members.get(key) || new Set<string>()
+  const collectionId = collectionIds.get(key)
+  const membersNow = async () => (collectionId && (await collectionProducts(org, token, collectionId))) || new Set<string>()
+
+  if (work.length > CONFLICT_CHECK_MAX) {
+    const now = await membersNow()
+    return work.map((w) => w.id).filter((id) => now.has(id) !== known.has(id))
+  }
+  const changed: string[] = []
+  await mapLimit(work, WRITE_CONCURRENCY, async ({ id, value }) => {
+    const full = await getProduct(org, token, id)
+    const ids = variantIds(full)
+    if (ids.length) variantsOf.get(key)?.set(id, ids)
+    const latest = rawValueOf(org, full)
+    if (latest) fieldWorks.add(key)
+    if (sameValue(latest, saved.get(id) ?? '')) return
+    if (sameValue(latest, value)) saved.set(id, value)
+    else changed.push(id)
+  })
+  // Text left on a product that isn't in the collection was never shown as badges: nobody's edit is lost
+  const unknown = changed.filter((id) => !known.has(id))
+  if (!unknown.length) return changed
+  const now = await membersNow()
+  return changed.filter((id) => known.has(id) || now.has(id))
+}
+
+/** Thrown before anything is written when other people's changes would be overwritten */
+function conflictError(ids: string[]) {
+  const n = ids.length
+  return Object.assign(
+    new ZohoError(
+      'Checking for newer changes',
+      `${n} ${n === 1 ? 'product was' : 'products were'} changed by another admin or tab since you loaded this page. Nothing has been saved yet.`,
+      { product_ids: ids },
+      'conflict',
+    ),
+    { productIds: ids },
+  )
+}
+
 /**
  * Saves only the products whose badges changed (plus the settings product when the style or publish changed),
  * then brings the Badges Collection in line: products whose field now has badges are in it, the rest are not.
@@ -832,6 +1124,8 @@ export async function saveStore(
   store: BadgeStore,
   times: SyncTimes,
   onProgress?: (done: number, total: number) => void,
+  /** Save over changes someone else made meanwhile (the admin chose to) */
+  overwrite = false,
 ): Promise<void> {
   const key = orgKey(org)
   const saved = savedValues.get(key) || new Map<string, string>()
@@ -841,7 +1135,7 @@ export async function saveStore(
   const wanted = badgedIds(store.badges).filter((id) => !unread.has(id))
   const total = wanted.length + unread.size
   if (total > MAX_BADGED_PRODUCTS) {
-    throw new ZohoError('Saving badges', `At most ${MAX_BADGED_PRODUCTS} products can have badges (${total} chosen). Remove some first.`, null)
+    throw new ZohoError('Saving badges', `At most ${MAX_BADGED_PRODUCTS} products can have badges (${total} chosen). Remove some first.`, null, 'validation')
   }
   // The settings stay on the product that holds them while it has badges (so badge edits elsewhere never touch it);
   // they move to the lowest badged product only when it loses its badges or none holds them yet.
@@ -856,13 +1150,22 @@ export async function saveStore(
     settings = encodeSettings(store, times) // compared by meaning: unchanged settings aren't rewritten
   }
   if (settings) anchor = holder && wanted.includes(holder) ? holder : lowestId(wanted)
+  // No badges anywhere: the settings stay where they are, or go on the oldest product, so they aren't lost
+  if (!anchor && settings && !unread.size && stamp(settings)) anchor = holder || lowestId([...(variantsOf.get(key)?.keys() || [])])
 
-  const ids = new Set([...saved.keys(), ...wanted].filter((id) => !unread.has(id)))
-  const work = [...ids]
+  const ids = new Set([...saved.keys(), ...wanted, ...(anchor ? [anchor] : [])].filter((id) => !unread.has(id)))
+  const planned = [...ids]
     .filter((id) => needsWrite(saved.get(id) ?? '', store.badges[id] || [], store.customColors, id === anchor, settings) || (id !== anchor && id === holder && Boolean(found)))
     .map((id) => ({ id, value: valueFor(id, store, anchor, settings) }))
 
+  assertValid(planned, store, saved)
   const token = await getAccessToken(org)
+  if (planned.length && !overwrite) {
+    const conflicts = await findConflicts(org, token, planned, saved)
+    if (conflicts.length) throw conflictError(conflicts)
+  }
+  const work = planned.filter(({ id, value }) => saved.get(id) !== value)
+
   const failures: any[] = []
   let done = 0
   await mapLimit(work, WRITE_CONCURRENCY, async ({ id, value }) => {
@@ -881,6 +1184,7 @@ export async function saveStore(
 
   // The collection follows what each field really holds now (a product whose save failed keeps its old place)
   const withBadges = new Set([...saved.entries()].filter(([, text]) => parseValue(text).badges.length > 0).map(([id]) => id))
+  if (anchor && parseValue(saved.get(anchor) ?? '').settings) withBadges.add(anchor) // holds the settings, with or without badges
   unread.forEach((id) => withBadges.add(id)) // not read yet: stays in the collection
   try {
     await syncCollection(org, token, withBadges)
@@ -890,6 +1194,7 @@ export async function saveStore(
       (err && err.step) || 'Badges Collection',
       `Badges were saved on the products, but the "${BADGE_COLLECTION_NAME}" couldn't be updated: ${(err && err.message) || 'Zoho refused.'}`,
       err && err.raw,
+      err && err.kind,
     )
   }
 
@@ -899,6 +1204,7 @@ export async function saveStore(
       (first && first.step) || 'Saving badges on products',
       `Badges of ${failures.length} ${failures.length === 1 ? 'product' : 'products'} weren't saved: ${(first && first.message) || 'Zoho refused.'}`,
       first && first.raw,
+      first && first.kind,
     )
   }
 }

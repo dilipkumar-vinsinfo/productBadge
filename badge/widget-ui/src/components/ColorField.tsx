@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { radioKeys } from './Dialog'
 import { normalizeHex, textColorFor } from '../badges'
 
 // Ready-made colours: tap one to use it. Rows go from strong to dark shades of each hue.
@@ -70,8 +71,8 @@ export function ColorField({ id, value, onChange, onValidityChange }: Props) {
 
   return (
     <div>
-      <div className="grid grid-cols-8 gap-1.5" role="radiogroup" aria-label="Badge colours">
-        {PALETTE.map((c) => {
+      <div className="grid grid-cols-8 gap-1.5" role="radiogroup" onKeyDown={radioKeys} aria-label="Badge colours">
+        {PALETTE.map((c, i) => {
           const selected = current === c.hex
           return (
             <button
@@ -79,10 +80,11 @@ export function ColorField({ id, value, onChange, onValidityChange }: Props) {
               type="button"
               role="radio"
               aria-checked={selected}
+              tabIndex={selected || (i === 0 && !PALETTE.some((x) => x.hex === current)) ? 0 : -1}
               aria-label={c.name}
               title={`${c.name} ${c.hex}`}
               onClick={() => onChange(c.hex)}
-              className={`flex h-6 w-full items-center justify-center rounded border text-[11px] font-bold ${
+              className={`flex h-7 w-full items-center justify-center rounded border text-[11px] font-bold ${
                 selected ? 'border-slate-900 ring-2 ring-indigo-400 ring-offset-1' : 'border-slate-200 hover:scale-110'
               }`}
               style={{ background: c.hex, color: textColorFor(c.hex) }}
@@ -127,7 +129,7 @@ export function ColorField({ id, value, onChange, onValidityChange }: Props) {
           Aa
         </span>
       </div>
-      {invalid && <p className="mt-1 text-[11px] text-rose-600">Use a hex code like #E11D48 or #e1d.</p>}
+      {invalid && <p role="alert" className="mt-1 text-[11px] text-rose-600">Use a hex code like #E11D48 or #e1d.</p>}
     </div>
   )
 }

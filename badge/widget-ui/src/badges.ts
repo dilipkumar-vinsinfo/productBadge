@@ -156,6 +156,39 @@ export function setupHash(badges: BadgeMap, style: BadgeStyle, colors: CustomCol
   return (h >>> 0).toString(36) + text.length.toString(36)
 }
 
+/** Characters a badge can't have: markup, quotes, backslash, control and invisible (zero-width, direction) characters */
+const UNSUPPORTED = /[<>"\\\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/
+
+/**
+ * The one check for badge names, used by the editor and again before saving.
+ * Answers the cleaned name, or why it can't be used. A preset typed in any case becomes the preset.
+ */
+export function checkLabel(raw: unknown): { label: string; error?: string } {
+  const label = cleanLabel(String(raw ?? ''))
+  if (!label) return { label: '', error: 'Type a name for the badge.' }
+  const preset = PREDEFINED_BADGES.find((b) => b.toLowerCase() === label.toLowerCase())
+  if (preset) return { label: preset }
+  if (UNSUPPORTED.test(label)) return { label, error: 'Badge names can\'t contain <, >, ", \\ or invisible characters.' }
+  if (label.length > CUSTOM_BADGE_MAX) {
+    return { label, error: `Custom badges can have at most ${CUSTOM_BADGE_MAX} characters ("${label}" has ${label.length}).` }
+  }
+  return { label }
+}
+
+/** The check for a product's whole list: every name valid, no repeats, at most MAX_BADGES_PER_PRODUCT. '' when fine */
+export function checkBadgeList(list: string[]): string {
+  const seen = new Set<string>()
+  for (const b of list) {
+    const { error } = checkLabel(b)
+    if (error) return error
+    const key = cleanLabel(b).toLowerCase()
+    if (seen.has(key)) return `"${b}" is chosen twice.`
+    seen.add(key)
+  }
+  if (list.length > MAX_BADGES_PER_PRODUCT) return `A product can have at most ${MAX_BADGES_PER_PRODUCT} badges (${list.length} chosen).`
+  return ''
+}
+
 /** Trims and collapses whitespace; returns '' for blank input. Length is checked separately. */
 export function cleanLabel(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ')
@@ -186,4 +219,27 @@ export function applyBadges(current: BadgeMap, productIds: string[], chosen: str
     else next[id] = existing.filter((b) => !chosenKeys.has(b.toLowerCase()))
   }
   return next
+}
+
+/** What a bulk edit will do, for the preview shown before it is applied */
+export interface BulkPreview {
+  products: number
+  changed: number
+  /** Products that lose at least one badge they have now (removed, replaced, or pushed out by the limit) */
+  losing: number
+  /** Products left without any badge */
+  emptied: number
+}
+
+export function previewBadges(before: BadgeMap, after: BadgeMap, productIds: string[]): BulkPreview {
+  const out: BulkPreview = { products: productIds.length, changed: 0, losing: 0, emptied: 0 }
+  for (const id of productIds) {
+    const a = (before[id] ?? []).map((x) => x.toLowerCase())
+    const b = (after[id] ?? []).map((x) => x.toLowerCase())
+    if (a.join('|') === b.join('|')) continue
+    out.changed++
+    if (a.some((x) => !b.includes(x))) out.losing++
+    if (a.length && !b.length) out.emptied++
+  }
+  return out
 }

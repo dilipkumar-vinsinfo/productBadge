@@ -15,8 +15,8 @@ interface Props {
   onEdit: () => void
   /** Its badges are still being read: shown as loading */
   loading?: boolean
-  /** Editing not available yet (badges of the store still loading) */
-  locked?: boolean
+  /** Why editing isn't available now ('' = it is): badges still loading, or the store couldn't be read in full */
+  locked?: string
 }
 
 /** Badges shown before the "+n" chip, as on the storefront */
@@ -34,7 +34,7 @@ const CORNER: Record<BadgePosition, string> = {
   'bottom-right': 'bottom-1.5 right-1.5 items-end',
 }
 
-export function ProductCard({ product, badges, colors, position, currency, selected, onToggle, onEdit, loading = false, locked = false }: Props) {
+export function ProductCard({ product, badges, colors, position, currency, selected, onToggle, onEdit, loading = false, locked = '' }: Props) {
   const [open, setOpen] = useState(false)
   // Tries the small image, then the original, then falls back to the initial
   const [failedImages, setFailedImages] = useState(0)
@@ -85,7 +85,7 @@ export function ProductCard({ product, badges, colors, position, currency, selec
 
         {loading && (
           <span className={`absolute z-[1] flex ${CORNER[position]}`}>
-            <span className="flex items-center gap-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 shadow-sm">
+            <span className="flex items-center gap-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 shadow-sm">
               <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-slate-200 border-t-indigo-500" aria-hidden />
               Loading
             </span>
@@ -103,7 +103,7 @@ export function ProductCard({ product, badges, colors, position, currency, selec
                   onClick={toggleMore}
                   aria-expanded={open}
                   aria-label={open ? 'Show fewer badges' : `Show ${extra} more badge${extra > 1 ? 's' : ''}`}
-                  className="rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] font-semibold leading-tight text-white"
+                  className="relative rounded bg-slate-900/85 px-1.5 py-0.5 text-[10px] before:absolute before:-inset-2 before:content-[''] font-semibold leading-tight text-white"
                 >
                   {open ? '−' : `+${extra}`}
                 </button>
@@ -121,7 +121,7 @@ export function ProductCard({ product, badges, colors, position, currency, selec
           <p className="truncate text-xs font-semibold text-slate-800" title={product.name}>
             {product.name}
           </p>
-          <p className="mt-0.5 flex items-baseline gap-1 text-[11px]">
+          <p className="mt-0.5 flex flex-wrap items-baseline gap-x-1 text-[11px]">
             <span className="text-slate-700">{formatPrice(product.price, currency)}</span>
             {product.onSale && product.labelPrice != null && product.price != null && product.labelPrice > product.price && (
               <s className="text-slate-400">{formatPrice(product.labelPrice, currency)}</s>
@@ -131,9 +131,9 @@ export function ProductCard({ product, badges, colors, position, currency, selec
         <button
           type="button"
           onClick={onEdit}
-          aria-disabled={locked}
-          className={`rounded p-1 ${locked ? 'cursor-not-allowed text-slate-300' : 'text-slate-500 hover:bg-slate-100 hover:text-indigo-600'}`}
-          title={locked ? 'Badges still loading' : 'Edit badges'}
+          disabled={Boolean(locked)}
+          className="-mr-1 -mt-1 rounded p-2 text-slate-600 hover:bg-slate-100 hover:text-indigo-600 disabled:cursor-not-allowed disabled:bg-transparent disabled:text-slate-400"
+          title={locked || 'Edit badges'}
           aria-label={`Edit badges for ${product.name}`}
         >
           <PencilIcon />

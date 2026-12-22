@@ -11,6 +11,7 @@ import {
   letterSpacingFor
 } from '../badges'
 import type { BadgePosition, BadgeStyle, FontKey, FontWeight } from '../types'
+import { Dialog, radioKeys } from './Dialog'
 import { CloseIcon } from './icons'
 
 interface Props {
@@ -62,18 +63,18 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
   const step = (delta: number) => setSize((s) => Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, s + delta)))
 
   return (
-    <div className="fixed inset-0 z-20 flex flex-col bg-white" role="dialog" aria-modal="true" aria-label="Badge style">
+    <Dialog label="Badge style" onClose={onCancel}>
       <header className="flex items-start gap-2 border-b border-slate-200 px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-slate-900">Badge style</h2>
           <p className="text-xs text-slate-500">Font, size and position of the badges on your storefront</p>
         </div>
-        <button type="button" onClick={onCancel} className="rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="Close">
+        <button type="button" onClick={onCancel} className="rounded p-2 text-slate-500 hover:bg-slate-100" aria-label="Close">
           <CloseIcon />
         </button>
       </header>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
         <section>
           <label htmlFor="pb-font" className="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-500">
             Font
@@ -101,13 +102,14 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
           <h3 id="pb-weight-label" className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
             Font weight
           </h3>
-          <div role="radiogroup" aria-labelledby="pb-weight-label" className="grid grid-cols-4 rounded-lg bg-slate-100 p-0.5">
+          <div role="radiogroup" onKeyDown={radioKeys} aria-labelledby="pb-weight-label" className="grid grid-cols-4 rounded-lg bg-slate-100 p-0.5">
             {FONT_WEIGHTS.map((w) => (
               <button
                 key={w.value}
                 type="button"
                 role="radio"
                 aria-checked={weight === w.value}
+                tabIndex={weight === w.value ? 0 : -1}
                 onClick={() => setWeight(w.value)}
                 style={{ fontWeight: w.value }}
                 className={`rounded-md py-1.5 text-xs ${weight === w.value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'}`}
@@ -131,7 +133,7 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
               type="button"
               onClick={() => step(-1)}
               disabled={size <= FONT_SIZE_MIN}
-              className="h-7 w-7 rounded-md border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="h-9 w-9 shrink-0 rounded-md border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
               aria-label="Smaller"
             >
               −
@@ -144,13 +146,13 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
               step={1}
               value={size}
               onChange={(e) => setSize(Number(e.target.value))}
-              className="flex-1 accent-indigo-600"
+              className="min-w-0 flex-1 accent-indigo-600"
             />
             <button
               type="button"
               onClick={() => step(1)}
               disabled={size >= FONT_SIZE_MAX}
-              className="h-7 w-7 rounded-md border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="h-9 w-9 shrink-0 rounded-md border border-slate-300 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
               aria-label="Larger"
             >
               +
@@ -167,13 +169,14 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
           <h3 id="pb-position-label" className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
             Position on the image
           </h3>
-          <div role="radiogroup" aria-labelledby="pb-position-label" className="grid grid-cols-2 gap-1.5">
+          <div role="radiogroup" onKeyDown={radioKeys} aria-labelledby="pb-position-label" className="grid grid-cols-2 gap-1.5">
             {BADGE_POSITIONS.map((p) => (
               <button
                 key={p.value}
                 type="button"
                 role="radio"
                 aria-checked={position === p.value}
+                tabIndex={position === p.value ? 0 : -1}
                 onClick={() => setPosition(p.value)}
                 className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${
                   position === p.value ? 'border-indigo-500 bg-indigo-50 font-semibold text-indigo-700' : 'border-slate-300 text-slate-600 hover:bg-slate-50'
@@ -242,6 +245,6 @@ export function StyleDialog({ initial, onCancel, onSave }: Props) {
           Save style
         </button>
       </footer>
-    </div>
+    </Dialog>
   )
 }
